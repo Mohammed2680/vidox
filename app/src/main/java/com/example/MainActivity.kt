@@ -2,7 +2,6 @@ package com.example
 
 import android.Manifest
 import android.app.PictureInPictureParams
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -82,6 +81,8 @@ import com.example.data.whatsapp.WhatsAppStatusRepository
 import com.example.domain.model.SocialPlatform
 import com.example.play.PlayAppUpdateManager
 import com.example.play.PlayInAppReviewManager
+import com.example.ui.ClipboardAutoReader
+import com.example.ui.ClipboardProbeResult
 import com.example.ui.ExtractionUiState
 import com.example.ui.LibraryCategory
 import com.example.ui.MainUiState
@@ -160,6 +161,9 @@ class MainActivity : FragmentActivity() {
         PlayInAppReviewManager(applicationContext)
     }
 
+    private val clipboardAutoReader = ClipboardAutoReader()
+    private var clipboardRetryRunnable: Runnable? = null
+
     private var isVideoPreviewPipEligible by mutableStateOf(false)
     private var isInPipModeState by mutableStateOf(false)
 
@@ -221,6 +225,11 @@ class MainActivity : FragmentActivity() {
         if (hasFocus) checkClipboardAuto()
     }
 
+    override fun onPause() {
+        cancelPendingClipboardRetry()
+        super.onPause()
+    }
+
     override fun onStop() {
         super.onStop()
         if (!isChangingConfigurations && !isInPipModeState) {
@@ -229,6 +238,7 @@ class MainActivity : FragmentActivity() {
     }
 
     override fun onDestroy() {
+        cancelPendingClipboardRetry()
         updateManager.unregisterListener()
         if (isFinishing) {
             (application as SafiApplication).adMobManager.clearAll()
@@ -266,9 +276,32 @@ class MainActivity : FragmentActivity() {
         isInPipModeState = isInPictureInPictureMode
     }
 
-    private fun checkClipboardAuto() {
-        val clipText = readClipboardText()
-        viewModel.onClipboardTextChecked(clipText, forcePaste = false)
+    private fun checkClipboardAuto(retryCount: Int = 0) {
+        cancelPendingClipboardRetry()
+        when (val result = clipboardAutoReader.probe(this)) {
+            is ClipboardProbeResult.CandidateText -> {
+                viewModel.onClipboardTextChecked(result.text, forcePaste = false)
+            }
+            ClipboardProbeResult.ClassificationPending -> {
+                if (retryCount < MAX_CLIPBOARD_CLASSIFICATION_RETRIES) {
+                    val runnable = Runnable {
+                        if (hasWindowFocus() && !isFinishing && !isDestroyed) {
+                            checkClipboardAuto(retryCount + 1)
+                        }
+                    }
+                    clipboardRetryRunnable = runnable
+                    window?.decorView?.postDelayed(runnable, CLIPBOARD_RETRY_DELAY_MS)
+                }
+            }
+            ClipboardProbeResult.Empty,
+            ClipboardProbeResult.Unchanged,
+            ClipboardProbeResult.NonUrlSkipped -> Unit
+        }
+    }
+
+    private fun cancelPendingClipboardRetry() {
+        clipboardRetryRunnable?.let { window?.decorView?.removeCallbacks(it) }
+        clipboardRetryRunnable = null
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
@@ -280,13 +313,9 @@ class MainActivity : FragmentActivity() {
         }
     }
 
-    private fun readClipboardText(): String? {
-        return try {
-            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-            cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString()
-        } catch (_: Exception) {
-            null
-        }
+    companion object {
+        private const val MAX_CLIPBOARD_CLASSIFICATION_RETRIES = 3
+        private const val CLIPBOARD_RETRY_DELAY_MS = 350L
     }
 }
 
@@ -446,7 +475,7 @@ private fun SafiMainApp(
         val msg = uiState.snackbarMessage
         if (!msg.isNullOrBlank()) {
             val hasClipboardLink = uiState.detectedClipboardLink != null &&
-                (msg.contains("الحافظة") || msg.contains("clipboard", ignoreCase = true))
+                (msg.contains("حافظة") || msg.contains("clipboard", ignoreCase = true))
             val result = snackbarHostState.showSnackbar(
                 message = msg,
                 actionLabel = if (hasClipboardLink) strings.extract else null,

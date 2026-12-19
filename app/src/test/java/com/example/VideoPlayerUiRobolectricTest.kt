@@ -20,6 +20,9 @@ import com.example.ui.PreviewMediaTarget
 import com.example.ui.components.VideoPreviewDialog
 import com.example.ui.components.buildExternalPlayerIntent
 import com.example.ui.components.buildShareMediaIntent
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.unit.dp
+import com.example.ui.components.computeCompactPopupMetrics
 import com.example.ui.components.computeSafePlaybackTiming
 import com.example.ui.components.formatPlaybackTimePair
 import com.example.ui.components.formatTimeMs
@@ -253,5 +256,93 @@ class VideoPlayerUiRobolectricTest {
             composeTestRule.onNodeWithTag("player_speed_option_$speed").assertIsDisplayed()
         }
         composeTestRule.onNodeWithTag("player_speed_option_0.5x").assertDoesNotExist()
+    }
+
+    @Test
+    fun compactPopupMetrics_scaleResponsivelyAcrossPhonesTabletsAndLandscape() {
+        val compactPhone = computeCompactPopupMetrics(360.dp, 720.dp)
+        assertTrue(compactPhone.maxWidth < 360.dp)
+        assertTrue(compactPhone.maxHeight < 720.dp * 0.80f)
+        assertTrue(compactPhone.maxVideoHeight <= 240.dp)
+        assertTrue(!compactPhone.isSplitLayout)
+
+        val standardPhone = computeCompactPopupMetrics(411.dp, 915.dp)
+        assertTrue(standardPhone.maxWidth <= 400.dp)
+        assertTrue(standardPhone.maxHeight <= 640.dp)
+        assertTrue(standardPhone.maxVideoHeight == 240.dp)
+        assertTrue(!standardPhone.isSplitLayout)
+
+        val tablet = computeCompactPopupMetrics(800.dp, 1280.dp)
+        assertTrue(tablet.maxWidth <= 480.dp)
+        assertTrue(tablet.maxHeight <= 640.dp)
+        assertTrue(!tablet.isSplitLayout)
+
+        val landscape = computeCompactPopupMetrics(915.dp, 411.dp)
+        assertTrue(landscape.maxWidth <= 640.dp)
+        assertTrue(landscape.maxHeight < 411.dp)
+        assertTrue(landscape.isSplitLayout)
+    }
+
+    @Test
+    fun videoPreviewDialog_rendersCompactPopupAndReturnsFromFullscreen() {
+        val record = DownloadRecordEntity(
+            id = 4L,
+            sourceUrl = "https://youtube.com/watch?v=clip4",
+            downloadUrl = "https://cdn.example.com/clip4.mp4",
+            platformName = SocialPlatform.YOUTUBE.name,
+            title = "Compact Popup Demo",
+            author = "VIDOX",
+            qualityBadge = "1080p",
+            extension = "mp4",
+            mediaType = MediaType.VIDEO.name,
+            isAudioOnly = false,
+            status = DownloadStatus.COMPLETED.name,
+            fileUri = "content://media/external/video/media/4",
+            durationSeconds = 95
+        )
+
+        composeTestRule.setContent {
+            SafiTheme(themeMode = AppThemeMode.DARK, language = AppLanguage.ENGLISH) {
+                VideoPreviewDialog(
+                    target = PreviewMediaTarget.LocalRecord(record),
+                    hasPrevious = true,
+                    hasNext = true,
+                    onPrevious = {},
+                    onNext = {},
+                    onDismiss = {}
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        val compactBounds = composeTestRule.onNodeWithTag("in_app_video_player_dialog").getUnclippedBoundsInRoot()
+        val compactWidth = compactBounds.right - compactBounds.left
+        val compactHeight = compactBounds.bottom - compactBounds.top
+        assertTrue("Expected compact width < 390dp, was $compactWidth", compactWidth < 390.dp)
+        assertTrue("Expected compact height < 680dp, was $compactHeight", compactHeight < 680.dp)
+
+        // All required controls remain accessible in compact mode
+        composeTestRule.onNodeWithTag("player_previous_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("player_next_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("player_play_pause_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("player_rewind_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("player_forward_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("player_volume_slider").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("player_speed_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("player_fullscreen_button").assertIsDisplayed()
+
+        // Enter fullscreen -> expands significantly
+        composeTestRule.onNodeWithTag("player_fullscreen_button").performClick()
+        composeTestRule.waitForIdle()
+        val fullBounds = composeTestRule.onNodeWithTag("in_app_video_player_dialog").getUnclippedBoundsInRoot()
+        val fullHeight = fullBounds.bottom - fullBounds.top
+        assertTrue("Expected fullscreen height > compact height ($fullHeight vs $compactHeight)", fullHeight > compactHeight)
+
+        // Exit fullscreen -> returns to compact popup
+        composeTestRule.onNodeWithTag("player_fullscreen_button").performClick()
+        composeTestRule.waitForIdle()
+        val restoredBounds = composeTestRule.onNodeWithTag("in_app_video_player_dialog").getUnclippedBoundsInRoot()
+        val restoredHeight = restoredBounds.bottom - restoredBounds.top
+        assertEquals(compactHeight.value, restoredHeight.value, 2f)
     }
 }

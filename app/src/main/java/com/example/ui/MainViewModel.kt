@@ -2,7 +2,6 @@ package com.example.ui
 
 import android.os.Environment
 import android.os.StatFs
-import android.util.Patterns
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -71,7 +70,7 @@ class MainViewModel(
     private val controls = MutableStateFlow(UiControlState())
     private val cachedVaultPinHash = java.util.concurrent.atomic.AtomicReference<String?>(null)
     private val downloadActionLock = java.util.concurrent.atomic.AtomicBoolean(false)
-    private var lastHandledClipboardUrl: String? = null
+    private val notifiedClipboardKeys = LinkedHashSet<String>()
     private var lastSubmittedDownloadKey: String? = null
     private var lastSubmittedDownloadAtMs: Long = 0L
 
@@ -164,37 +163,45 @@ class MainViewModel(
             return
         }
 
-        val url = extractFirstUrl(raw)
-        if (url == null) {
-            if (forcePaste) showMsg(if (prefs.language == AppLanguage.ARABIC) "لا يوجد رابط صالح في الحافظة" else "No valid URL in clipboard")
-            return
-        }
-
-        val platform = SocialPlatform.detectFromUrl(url)
-        val isSupported = platform != SocialPlatform.DIRECT || isDirectMediaUrl(url)
-
         if (forcePaste) {
-            lastHandledClipboardUrl = url
+            val url = ClipboardUrlValidator.extractFirstValidUrl(raw, allowSchemeLessSupported = true)
+            if (url == null) {
+                showMsg(if (prefs.language == AppLanguage.ARABIC) "لا يوجد رابط صالح في الحافظة" else "No valid URL in clipboard")
+                return
+            }
+            rememberNotifiedClipboardKey(ClipboardUrlValidator.canonicalKey(url))
             controls.update { it.copy(detectedClipboardLink = null, urlInput = url) }
             analyzeCurrentUrl()
             return
         }
 
-        if (!isSupported) return
-        if (url == lastHandledClipboardUrl || url == controls.value.urlInput.trim()) return
-
-        lastHandledClipboardUrl = url
-        val label = if (prefs.language == AppLanguage.ARABIC) {
-            "تم اكتشاف رابط ${platform.arabicName} في الحافظة"
-        } else {
-            "Detected ${platform.englishName} link in clipboard"
+        val validated = ClipboardUrlValidator.validateSupportedMediaUrl(raw) ?: return
+        val currentInputKey = ClipboardUrlValidator.extractFirstValidUrl(controls.value.urlInput)
+            ?.let(ClipboardUrlValidator::canonicalKey)
+        if (validated.canonicalKey in notifiedClipboardKeys || validated.canonicalKey == currentInputKey) {
+            return
         }
+
+        rememberNotifiedClipboardKey(validated.canonicalKey)
+        val label = ClipboardUrlValidator.notificationMessage(prefs.language == AppLanguage.ARABIC)
         controls.update {
             it.copy(
-                detectedClipboardLink = DetectedClipboardLink(url = url, platform = platform),
+                detectedClipboardLink = DetectedClipboardLink(url = validated.url, platform = validated.platform),
                 snackbarMessage = label
             )
         }
+    }
+
+    private fun rememberNotifiedClipboardKey(canonicalKey: String) {
+        if (notifiedClipboardKeys.contains(canonicalKey)) return
+        if (notifiedClipboardKeys.size >= MAX_REMEMBERED_CLIPBOARD_KEYS) {
+            val iterator = notifiedClipboardKeys.iterator()
+            if (iterator.hasNext()) {
+                iterator.next()
+                iterator.remove()
+            }
+        }
+        notifiedClipboardKeys.add(canonicalKey)
     }
 
     fun acceptDetectedClipboardLink() {
@@ -212,7 +219,9 @@ class MainViewModel(
     fun onShareIntentUrl(sharedText: String) {
         val trimmed = sharedText.trim()
         if (trimmed.isBlank()) return
-        extractFirstUrl(trimmed)?.let { lastHandledClipboardUrl = it }
+        ClipboardUrlValidator.extractFirstValidUrl(trimmed)?.let {
+            rememberNotifiedClipboardKey(ClipboardUrlValidator.canonicalKey(it))
+        }
         controls.update {
             it.copy(
                 detectedClipboardLink = null,
@@ -1126,25 +1135,6 @@ class MainViewModel(
         }
     }
 
-    private fun extractFirstUrl(input: String): String? {
-        val matcher = Patterns.WEB_URL.matcher(input)
-        while (matcher.find()) {
-            val found = matcher.group()
-            return if (found.startsWith("http://", ignoreCase = true) || found.startsWith("https://", ignoreCase = true)) {
-                found
-            } else {
-                "https://$found"
-            }
-        }
-        return null
-    }
-
-    private fun isDirectMediaUrl(url: String): Boolean {
-        val path = url.substringBefore("?").lowercase()
-        return path.endsWith(".mp4") || path.endsWith(".webm") || path.endsWith(".mov") ||
-            path.endsWith(".mp3") || path.endsWith(".m4a") || path.endsWith(".jpg") || path.endsWith(".png")
-    }
-
     class Factory(
         private val repository: DownloadRepository,
         private val preferencesRepository: PreferencesRepository,
@@ -1158,5 +1148,6 @@ class MainViewModel(
 
     companion object {
         private const val DOWNLOAD_DEDUP_WINDOW_MS = 1_500L
+        private const val MAX_REMEMBERED_CLIPBOARD_KEYS = 50
     }
 }

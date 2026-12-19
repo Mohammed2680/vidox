@@ -71,10 +71,30 @@ enum class SocialPlatform(
 
     companion object {
         fun detectFromUrl(url: String): SocialPlatform {
-            val lower = url.lowercase()
+            val host = extractHost(url) ?: return DIRECT
             return entries.firstOrNull { platform ->
-                platform.domains.any { domain -> lower.contains(domain) }
+                platform.domains.any { domain ->
+                    host == domain || host.endsWith(".$domain")
+                }
             } ?: DIRECT
+        }
+
+        private fun extractHost(rawUrl: String): String? {
+            val trimmed = rawUrl.trim()
+            if (trimmed.isEmpty()) return null
+            val withScheme = if (trimmed.contains("://")) trimmed else "https://$trimmed"
+            val parsedHost = try {
+                java.net.URI(withScheme).host?.lowercase()
+            } catch (_: Exception) {
+                null
+            }
+            if (!parsedHost.isNullOrBlank()) return parsedHost
+
+            val afterScheme = withScheme.substringAfter("://", "")
+            val authority = afterScheme.substringBefore('/').substringBefore('?').substringBefore('#')
+            if (authority.contains('@')) return null
+            val hostOnly = authority.substringBefore(':').lowercase().trimEnd('.')
+            return hostOnly.takeIf { it.isNotBlank() && !it.contains(' ') }
         }
     }
 }

@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -77,6 +78,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -112,6 +114,46 @@ import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
 private val SPEED_OPTIONS = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+
+internal data class CompactPopupMetrics(
+    val maxWidth: Dp,
+    val maxHeight: Dp,
+    val maxVideoHeight: Dp,
+    val horizontalMargin: Dp,
+    val verticalMargin: Dp,
+    val isSplitLayout: Boolean
+)
+
+internal fun computeCompactPopupMetrics(
+    availableWidth: Dp,
+    availableHeight: Dp
+): CompactPopupMetrics {
+    val isLandscape = availableWidth > availableHeight
+    return if (isLandscape) {
+        CompactPopupMetrics(
+            maxWidth = (availableWidth * 0.80f).coerceAtMost(640.dp),
+            maxHeight = (availableHeight * 0.88f).coerceAtMost(420.dp),
+            maxVideoHeight = (availableHeight * 0.72f).coerceAtMost(320.dp),
+            horizontalMargin = 20.dp,
+            verticalMargin = 14.dp,
+            isSplitLayout = availableWidth >= 560.dp
+        )
+    } else {
+        val isTablet = availableWidth >= 600.dp
+        CompactPopupMetrics(
+            maxWidth = if (isTablet) {
+                (availableWidth * 0.70f).coerceAtMost(480.dp)
+            } else {
+                (availableWidth * 0.90f).coerceAtMost(400.dp)
+            },
+            maxHeight = (availableHeight * 0.78f).coerceAtMost(640.dp),
+            maxVideoHeight = (availableHeight * 0.27f).coerceIn(160.dp, 240.dp),
+            horizontalMargin = if (isTablet) 32.dp else 20.dp,
+            verticalMargin = 24.dp,
+            isSplitLayout = false
+        )
+    }
+}
 
 @Composable
 fun VideoPreviewDialog(
@@ -169,7 +211,17 @@ fun VideoPreviewDialog(
     }
 
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            if (isFullscreen) {
+                isFullscreen = false
+                if (isLandscape) {
+                    isLandscape = false
+                    activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                }
+            } else {
+                onDismiss()
+            }
+        },
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
             decorFitsSystemWindows = !isFullscreen && !isInPipMode
@@ -199,42 +251,39 @@ fun VideoPreviewDialog(
         }
 
         BoxWithConstraints(
-            modifier = Modifier
-                .fillMaxSize()
-                .then(
-                    if (isFullscreen || isInPipMode) {
-                        Modifier.background(Color.Black)
-                    } else {
-                        Modifier.padding(horizontal = 12.dp, vertical = 12.dp)
-                    }
-                ),
+            modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.Center
         ) {
-            val isWideScreen = maxWidth > maxHeight
-            val useCompactDialogLayout = !isFullscreen && !isInPipMode && isWideScreen
+            val availableHeight = maxHeight
+            val metrics = computeCompactPopupMetrics(maxWidth, availableHeight)
+            val isSplitCompactLayout = !isFullscreen && !isInPipMode && metrics.isSplitLayout
+
+            val surfaceModifier = when {
+                isFullscreen || isInPipMode -> Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+                else -> Modifier
+                    .padding(
+                        horizontal = metrics.horizontalMargin,
+                        vertical = metrics.verticalMargin
+                    )
+                    .fillMaxWidth()
+                    .widthIn(max = metrics.maxWidth)
+                    .heightIn(max = metrics.maxHeight)
+            }
 
             Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .then(
-                        when {
-                            isFullscreen || isInPipMode -> Modifier.fillMaxSize()
-                            useCompactDialogLayout -> Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = maxHeight)
-                            else -> Modifier.fillMaxWidth()
-                        }
-                    )
-                    .testTag("in_app_video_player_dialog"),
-                shape = RoundedCornerShape(if (isFullscreen || isInPipMode) 0.dp else VidoxTokens.RadiusDialog),
+                modifier = surfaceModifier.testTag("in_app_video_player_dialog"),
+                shape = RoundedCornerShape(if (isFullscreen || isInPipMode) 0.dp else 22.dp),
                 color = if (isFullscreen || isInPipMode) Color.Black else MaterialTheme.colorScheme.surfaceContainerLowest,
                 border = if (isFullscreen || isInPipMode) null else BorderStroke(
                     VidoxTokens.HairlineBorder,
                     MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
                 ),
-                tonalElevation = 4.dp
+                tonalElevation = if (isFullscreen || isInPipMode) 0.dp else 6.dp,
+                shadowElevation = if (isFullscreen || isInPipMode) 0.dp else 12.dp
             ) {
-                val columnScrollModifier = if (!isFullscreen && !isInPipMode && !useCompactDialogLayout) {
+                val columnScrollModifier = if (!isFullscreen && !isInPipMode && !isSplitCompactLayout) {
                     Modifier.verticalScroll(rememberScrollState())
                 } else {
                     Modifier
@@ -245,9 +294,10 @@ fun VideoPreviewDialog(
                         .fillMaxWidth()
                         .then(if (isFullscreen || isInPipMode) Modifier.fillMaxSize() else columnScrollModifier)
                         .padding(
-                            if (isInPipMode) 0.dp else if (isFullscreen) 12.dp else 16.dp
+                            horizontal = if (isInPipMode) 0.dp else 12.dp,
+                            vertical = if (isInPipMode) 0.dp else 10.dp
                         ),
-                    verticalArrangement = Arrangement.spacedBy(if (useCompactDialogLayout) 8.dp else 12.dp)
+                    verticalArrangement = Arrangement.spacedBy(if (isSplitCompactLayout) 6.dp else 8.dp)
                 ) {
                     if (!isInPipMode) {
                         val headerIconTint = if (isFullscreen) Color.White else MaterialTheme.colorScheme.onSurface
@@ -294,7 +344,7 @@ fun VideoPreviewDialog(
                                                 if (isLandscape) "Exit landscape orientation" else "Rotate to landscape"
                                             },
                                             tint = headerIconTint,
-                                            modifier = Modifier.size(VidoxTokens.IconLg)
+                                            modifier = Modifier.size(VidoxTokens.IconMd)
                                         )
                                     }
 
@@ -307,7 +357,7 @@ fun VideoPreviewDialog(
                                                 imageVector = VidoxIcons.Pip,
                                                 contentDescription = if (strings.isArabic) "صورة داخل صورة" else "Picture-in-Picture",
                                                 tint = headerIconTint,
-                                                modifier = Modifier.size(VidoxTokens.IconLg)
+                                                modifier = Modifier.size(VidoxTokens.IconMd)
                                             )
                                         }
                                     }
@@ -330,7 +380,7 @@ fun VideoPreviewDialog(
                                                 if (isFullscreen) "Exit fullscreen" else "Enter fullscreen"
                                             },
                                             tint = headerIconTint,
-                                            modifier = Modifier.size(VidoxTokens.IconLg)
+                                            modifier = Modifier.size(VidoxTokens.IconMd)
                                         )
                                     }
                                 }
@@ -343,37 +393,41 @@ fun VideoPreviewDialog(
                                         imageVector = VidoxIcons.Close,
                                         contentDescription = if (strings.isArabic) "إغلاق" else "Close",
                                         tint = headerIconTint,
-                                        modifier = Modifier.size(VidoxTokens.IconLg)
+                                        modifier = Modifier.size(VidoxTokens.IconMd)
                                     )
                                 }
                             }
                         }
 
-                        if (!isFullscreen && !useCompactDialogLayout) {
+                        if (!isFullscreen && !isSplitCompactLayout) {
                             Text(
                                 text = title,
-                                style = MaterialTheme.typography.titleMedium,
+                                style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 2.dp)
                             )
                         }
                     }
 
                     if (mediaUri != null) {
                         if (mediaType == MediaType.IMAGE) {
+                            val imageMaxHeight = if (isFullscreen) availableHeight else metrics.maxVideoHeight
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .aspectRatio(4f / 5f)
-                                    .clip(RoundedCornerShape(16.dp))
+                                    .heightIn(max = imageMaxHeight)
+                                    .clip(RoundedCornerShape(if (isFullscreen) 0.dp else 14.dp))
                                     .background(Color.Black),
                                 contentAlignment = Alignment.Center
                             ) {
                                 AsyncImage(
                                     model = mediaUri,
                                     contentDescription = title,
-                                    modifier = Modifier.fillMaxSize(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = imageMaxHeight),
                                     contentScale = ContentScale.Fit
                                 )
                             }
@@ -386,7 +440,8 @@ fun VideoPreviewDialog(
                                 defaultSpeed = defaultSpeed,
                                 isFullscreen = isFullscreen || isInPipMode,
                                 isInPipMode = isInPipMode,
-                                isWideContainer = useCompactDialogLayout,
+                                isSplitCompactLayout = isSplitCompactLayout,
+                                maxCompactVideoHeight = metrics.maxVideoHeight,
                                 backgroundAudioEnabled = backgroundAudioEnabled,
                                 onSavePosition = { posMs ->
                                     if (recordId != null) {
@@ -408,7 +463,7 @@ fun VideoPreviewDialog(
                                 hasNext = hasNext,
                                 onPrevious = onPrevious,
                                 onNext = onNext,
-                                modifier = if (isFullscreen || isInPipMode || useCompactDialogLayout) {
+                                modifier = if (isFullscreen || isInPipMode || isSplitCompactLayout) {
                                     Modifier.weight(1f)
                                 } else {
                                     Modifier
@@ -441,13 +496,13 @@ fun VideoPreviewDialog(
                             val externalLabel = if (strings.isArabic) "مشغل خارجي" else "External Player"
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 OutlinedButton(
                                     onClick = { openInExternalPlayer(context, target.record) },
-                                    shape = RoundedCornerShape(14.dp),
+                                    shape = RoundedCornerShape(12.dp),
                                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
-                                    contentPadding = PaddingValues(horizontal = 12.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp),
                                     modifier = Modifier
                                         .weight(1f)
                                         .height(48.dp)
@@ -531,7 +586,8 @@ private fun Media3InteractivePlayer(
     defaultSpeed: Float,
     isFullscreen: Boolean,
     isInPipMode: Boolean,
-    isWideContainer: Boolean,
+    isSplitCompactLayout: Boolean,
+    maxCompactVideoHeight: Dp,
     backgroundAudioEnabled: Boolean,
     onSavePosition: (Long) -> Unit,
     onHandOffToBackground: (Long, Float) -> Unit,
@@ -683,109 +739,145 @@ private fun Media3InteractivePlayer(
     val totalTimeText = formatTimeMs(effectiveDur)
     val volumePercent = (volumeLevel.coerceIn(0f, 1f) * 100f).roundToInt()
 
-    val videoContainerShape = RoundedCornerShape(if (isInPipMode || isFullscreen) 0.dp else 16.dp)
+    val videoContainerShape = RoundedCornerShape(if (isInPipMode || isFullscreen) 0.dp else 14.dp)
 
-    Column(
-        modifier = modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        val videoAreaModifier = when {
-            isFullscreen || isWideContainer -> Modifier
-                .fillMaxWidth()
-                .weight(1f)
+    val videoSurfaceSlot: @Composable (Modifier) -> Unit = { containerMod ->
+        val innerVideoModifier = when {
+            isFullscreen -> Modifier.fillMaxSize()
             isAudioOnly -> Modifier
                 .fillMaxWidth()
-                .aspectRatio(16f / 9f)
-            else -> Modifier
+                .height(if (isSplitCompactLayout) 136.dp else 88.dp)
+            isSplitCompactLayout -> Modifier
                 .fillMaxWidth()
-                .heightIn(min = 220.dp, max = 380.dp)
-                .aspectRatio(videoAspectRatio.coerceIn(0.68f, 1.85f), matchHeightConstraintsFirst = false)
-        }
-        Box(
-            modifier = videoAreaModifier
-                .clip(videoContainerShape)
-                .background(if (isAudioOnly) MaterialTheme.colorScheme.surfaceVariant else Color.Black)
-                .then(
-                    if (isFullscreen && !isInPipMode) {
-                        Modifier.clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) { fullscreenControlsVisible = !fullscreenControlsVisible }
-                    } else {
-                        Modifier
-                    }
+                .heightIn(max = maxCompactVideoHeight)
+                .aspectRatio(
+                    videoAspectRatio.coerceIn(0.56f, 2.2f),
+                    matchHeightConstraintsFirst = videoAspectRatio < 1f
                 )
-                .testTag("player_video_surface"),
+            else -> Modifier
+                .heightIn(max = maxCompactVideoHeight)
+                .aspectRatio(
+                    videoAspectRatio.coerceIn(0.56f, 2.2f),
+                    matchHeightConstraintsFirst = videoAspectRatio < 1f
+                )
+        }
+
+        Box(
+            modifier = containerMod,
             contentAlignment = Alignment.Center
         ) {
-            if (isAudioOnly) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(
-                        imageVector = VidoxIcons.Audio,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(56.dp)
+            Box(
+                modifier = innerVideoModifier
+                    .clip(videoContainerShape)
+                    .background(if (isAudioOnly) MaterialTheme.colorScheme.surfaceVariant else Color.Black)
+                    .then(
+                        if (isFullscreen && !isInPipMode) {
+                            Modifier.clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) { fullscreenControlsVisible = !fullscreenControlsVisible }
+                        } else {
+                            Modifier
+                        }
                     )
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(horizontal = 20.dp)
+                    .testTag("player_video_surface"),
+                contentAlignment = Alignment.Center
+            ) {
+                if (isAudioOnly) {
+                    if (isSplitCompactLayout) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = VidoxIcons.Audio,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(44.dp)
+                            )
+                            Text(
+                                text = title,
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 16.dp)
+                            )
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = VidoxIcons.Audio,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(36.dp)
+                            )
+                            Text(
+                                text = title,
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                } else if (exoPlayer != null) {
+                    AndroidView(
+                        factory = { ctx ->
+                            PlayerView(ctx).apply {
+                                player = exoPlayer
+                                useController = false
+                                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                setShutterBackgroundColor(android.graphics.Color.BLACK)
+                                setBackgroundColor(android.graphics.Color.BLACK)
+                                keepScreenOn = isPlaying
+                            }
+                        },
+                        update = { view ->
+                            view.player = exoPlayer
+                            view.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                            view.keepScreenOn = isPlaying
+                        },
+                        modifier = Modifier.fillMaxSize()
                     )
                 }
-            } else if (exoPlayer != null) {
-                AndroidView(
-                    factory = { ctx ->
-                        PlayerView(ctx).apply {
-                            player = exoPlayer
-                            useController = false
-                            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                            setShutterBackgroundColor(android.graphics.Color.BLACK)
-                            setBackgroundColor(android.graphics.Color.BLACK)
-                            keepScreenOn = isPlaying
-                        }
-                    },
-                    update = { view ->
-                        view.player = exoPlayer
-                        view.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                        view.keepScreenOn = isPlaying
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
 
-            if (isBuffering && !hasError) {
-                CircularProgressIndicator(
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(36.dp)
-                )
-            }
+                if (isBuffering && !hasError) {
+                    CircularProgressIndicator(
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(32.dp)
+                    )
+                }
 
-            if (hasError) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier.padding(16.dp)
-                ) {
-                    Icon(
-                        imageVector = VidoxIcons.Error,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(36.dp)
-                    )
-                    Text(
-                        text = if (strings.isArabic) "تعذر تشغيل المعاينة المباشرة" else "Unable to play media preview",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (isAudioOnly) MaterialTheme.colorScheme.onSurface else Color.White
-                    )
+                if (hasError) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.padding(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = VidoxIcons.Error,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(30.dp)
+                        )
+                        Text(
+                            text = if (strings.isArabic) "تعذر تشغيل المعاينة المباشرة" else "Unable to play media preview",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (isAudioOnly) MaterialTheme.colorScheme.onSurface else Color.White
+                        )
+                    }
                 }
             }
         }
+    }
 
+    val controlsCardSlot: @Composable (Modifier) -> Unit = { controlsMod ->
         if (!isInPipMode && (!isFullscreen || fullscreenControlsVisible)) {
             val controlsSurfaceColor = if (isFullscreen) {
                 Color.Black.copy(alpha = 0.72f)
@@ -804,22 +896,23 @@ private fun Media3InteractivePlayer(
             }
 
             Surface(
-                shape = RoundedCornerShape(18.dp),
+                shape = RoundedCornerShape(16.dp),
                 color = controlsSurfaceColor,
                 contentColor = controlsContentColor,
                 border = if (isFullscreen) null else BorderStroke(
                     VidoxTokens.HairlineBorder,
                     MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
                 ),
-                modifier = Modifier
+                modifier = controlsMod
                     .fillMaxWidth()
                     .testTag("player_controls_card")
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                        .then(if (isSplitCompactLayout) Modifier.verticalScroll(rememberScrollState()) else Modifier)
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(0.dp)
                 ) {
                     // 1. Single Primary Green Playback Timeline (LTR so seeking never reverses in RTL)
                     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
@@ -910,7 +1003,7 @@ private fun Media3InteractivePlayer(
                             .padding(vertical = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(
-                            if (showPlaylistButtons) 8.dp else 20.dp,
+                            if (showPlaylistButtons) 4.dp else 14.dp,
                             Alignment.CenterHorizontally
                         )
                     ) {
@@ -928,7 +1021,7 @@ private fun Media3InteractivePlayer(
                                     } else {
                                         controlsMutedColor.copy(alpha = 0.4f)
                                     },
-                                    modifier = Modifier.size(26.dp)
+                                    modifier = Modifier.size(22.dp)
                                 )
                             }
                         }
@@ -947,7 +1040,7 @@ private fun Media3InteractivePlayer(
                                 imageVector = VidoxIcons.Replay10,
                                 contentDescription = if (strings.isArabic) "تراجع 10 ثوانٍ" else "Rewind 10 seconds",
                                 tint = controlsContentColor,
-                                modifier = Modifier.size(26.dp)
+                                modifier = Modifier.size(22.dp)
                             )
                         }
 
@@ -971,7 +1064,7 @@ private fun Media3InteractivePlayer(
                                 contentColor = MaterialTheme.colorScheme.onPrimary
                             ),
                             modifier = Modifier
-                                .size(52.dp)
+                                .size(48.dp)
                                 .testTag("player_play_pause_button")
                         ) {
                             Icon(
@@ -981,7 +1074,7 @@ private fun Media3InteractivePlayer(
                                 } else {
                                     if (strings.isArabic) "تشغيل" else "Play"
                                 },
-                                modifier = Modifier.size(28.dp)
+                                modifier = Modifier.size(24.dp)
                             )
                         }
 
@@ -1003,7 +1096,7 @@ private fun Media3InteractivePlayer(
                                 imageVector = VidoxIcons.Forward10,
                                 contentDescription = if (strings.isArabic) "تقديم 10 ثوانٍ" else "Forward 10 seconds",
                                 tint = controlsContentColor,
-                                modifier = Modifier.size(26.dp)
+                                modifier = Modifier.size(22.dp)
                             )
                         }
 
@@ -1021,7 +1114,7 @@ private fun Media3InteractivePlayer(
                                     } else {
                                         controlsMutedColor.copy(alpha = 0.4f)
                                     },
-                                    modifier = Modifier.size(26.dp)
+                                    modifier = Modifier.size(22.dp)
                                 )
                             }
                         }
@@ -1203,6 +1296,33 @@ private fun Media3InteractivePlayer(
                     }
                 }
             }
+        }
+    }
+
+    if (isSplitCompactLayout && !isFullscreen && !isInPipMode) {
+        Row(
+            modifier = modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            videoSurfaceSlot(Modifier.weight(1f))
+            controlsCardSlot(Modifier.weight(1f))
+        }
+    } else {
+        Column(
+            modifier = modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            videoSurfaceSlot(
+                if (isFullscreen) {
+                    Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                } else {
+                    Modifier.fillMaxWidth()
+                }
+            )
+            controlsCardSlot(Modifier)
         }
     }
 }

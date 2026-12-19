@@ -314,7 +314,11 @@ private fun DetectedClipboardBanner(
                         modifier = Modifier.size(VidoxTokens.IconSm)
                     )
                     Text(
-                        text = if (strings.isArabic) "تم اكتشاف رابط في الحافظة" else "Clipboard Link Detected",
+                        text = if (strings.isArabic) {
+                            com.example.ui.ClipboardUrlValidator.NOTIFICATION_ARABIC
+                        } else {
+                            com.example.ui.ClipboardUrlValidator.NOTIFICATION_ENGLISH
+                        },
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,

@@ -24,6 +24,7 @@ import com.example.domain.model.buildAudioDownloadOptions
 import com.example.protection.AdultDomainDatabase
 import com.example.protection.ProtectionReport
 import com.example.protection.ProtectionScanStage
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -73,6 +74,8 @@ class MainViewModel(
     private val notifiedClipboardKeys = LinkedHashSet<String>()
     private var lastSubmittedDownloadKey: String? = null
     private var lastSubmittedDownloadAtMs: Long = 0L
+    private var activeAnalysisJob: Job? = null
+    private var activeSizeEnrichJob: Job? = null
 
     init {
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
@@ -135,6 +138,9 @@ class MainViewModel(
     )
 
     fun onUrlInputChange(newUrl: String) {
+        if (newUrl.isBlank()) {
+            cancelActiveAnalysis()
+        }
         controls.update {
             val isBlank = newUrl.isBlank()
             it.copy(
@@ -146,6 +152,7 @@ class MainViewModel(
     }
 
     fun clearUrlInput() {
+        cancelActiveAnalysis()
         controls.update {
             it.copy(
                 urlInput = "",
@@ -153,6 +160,13 @@ class MainViewModel(
                 extractionState = ExtractionUiState.Idle
             )
         }
+    }
+
+    private fun cancelActiveAnalysis() {
+        activeAnalysisJob?.cancel()
+        activeAnalysisJob = null
+        activeSizeEnrichJob?.cancel()
+        activeSizeEnrichJob = null
     }
 
     fun onClipboardTextChecked(clipboardText: String?, forcePaste: Boolean = false) {
@@ -236,10 +250,19 @@ class MainViewModel(
         analyzeCurrentUrl()
     }
 
+    fun retryCurrentUrlAnalysis() {
+        analyzeCurrentUrl(forceRefresh = true)
+    }
+
     fun analyzeCurrentUrl() {
+        analyzeCurrentUrl(forceRefresh = false)
+    }
+
+    private fun analyzeCurrentUrl(forceRefresh: Boolean) {
         val raw = controls.value.urlInput.trim()
         val prefs = uiState.value.preferences
         if (raw.isBlank()) {
+            cancelActiveAnalysis()
             controls.update {
                 it.copy(
                     isExtractionPopupVisible = true,
@@ -251,7 +274,10 @@ class MainViewModel(
             return
         }
 
-        viewModelScope.launch {
+        // Cancel any previous in-flight analysis or background size probe so stale results never overwrite fresh ones
+        cancelActiveAnalysis()
+
+        activeAnalysisJob = viewModelScope.launch {
             controls.update {
                 it.copy(
                     isExtractionPopupVisible = true,
@@ -263,12 +289,14 @@ class MainViewModel(
             when (
                 val result = repository.extractAndProtectVideo(
                     rawInput = raw,
+                    forceRefresh = forceRefresh,
                     onStageUpdate = { stage ->
                         controls.update { it.copy(protectionScanStage = stage) }
                     },
                     onProgress = { progress ->
                         controls.update {
-                            it.copy(protectionScanProgress = progress.coerceIn(0f, 1f))
+                            val clamped = progress.coerceIn(0f, 1f)
+                            it.copy(protectionScanProgress = maxOf(it.protectionScanProgress, clamped))
                         }
                     }
                 )
@@ -293,6 +321,26 @@ class MainViewModel(
                                 protectionReport = result.report
                             )
                         )
+                    }
+                    // Show extraction results immediately, then probe missing file sizes asynchronously
+                    val hasMissingSize = v.formats.any { fmt ->
+                        (fmt.estimatedSizeBytes == null || fmt.estimatedSizeBytes <= 0L) ||
+                            (fmt.requiresAudioMerge && !fmt.audioDownloadUrl.isNullOrBlank() && (fmt.audioSizeBytes ?: 0L) <= 0L)
+                    }
+                    if (hasMissingSize) {
+                        activeSizeEnrichJob = viewModelScope.launch {
+                            val enriched = repository.enrichMissingSizes(v)
+                            if (enriched != v) {
+                                controls.update { curr ->
+                                    val ready = curr.extractionState as? ExtractionUiState.Ready
+                                    if (ready != null && ready.video.sourceUrl == v.sourceUrl) {
+                                        curr.copy(extractionState = ready.copy(video = enriched))
+                                    } else {
+                                        curr
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 is DownloadRepository.ProtectedExtractionResult.Blocked -> {

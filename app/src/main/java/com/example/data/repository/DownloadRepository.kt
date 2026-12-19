@@ -114,9 +114,21 @@ class DownloadRepository(
         scheduleQueuedDownloads()
     }
 
-    suspend fun extractVideo(rawInput: String): VideoExtractorService.ExtractionResult {
-        val result = extractorService.extractVideo(rawInput)
-        val detectedPlatform = SocialPlatform.detectFromUrl(rawInput)
+    suspend fun extractVideo(
+        rawInput: String,
+        resolvedUrlHint: String? = null,
+        forceRefresh: Boolean = false,
+        onStageUpdate: (ProtectionScanStage) -> Unit = {},
+        onProgress: (Float) -> Unit = {}
+    ): VideoExtractorService.ExtractionResult {
+        val result = extractorService.extractVideo(
+            rawInput = rawInput,
+            resolvedUrlHint = resolvedUrlHint,
+            forceRefresh = forceRefresh,
+            onStageUpdate = onStageUpdate,
+            onProgress = onProgress
+        )
+        val detectedPlatform = SocialPlatform.detectFromUrl(resolvedUrlHint ?: rawInput)
         when (result) {
             is VideoExtractorService.ExtractionResult.Success -> {
                 linkHistoryDao.insert(
@@ -143,16 +155,31 @@ class DownloadRepository(
         return result
     }
 
+    suspend fun enrichMissingSizes(video: ExtractedVideo): ExtractedVideo {
+        return extractorService.enrichMissingSizes(video)
+    }
+
     suspend fun extractAndProtectVideo(
         rawInput: String,
+        forceRefresh: Boolean = false,
         onStageUpdate: (ProtectionScanStage) -> Unit = {},
         onProgress: (Float) -> Unit = {}
     ): ProtectedExtractionResult {
         val prefs = preferencesRepository.preferencesFlow.first()
         val firstUrl = extractorService.extractAllUrls(rawInput).firstOrNull() ?: rawInput.trim()
+        var resolvedUrlHint: String? = null
+
+        var maxReportedProgress = 0f
+        val emitMonotonicProgress: (Float) -> Unit = { raw ->
+            val clamped = raw.coerceIn(0f, 1f)
+            if (clamped >= maxReportedProgress) {
+                maxReportedProgress = clamped
+                onProgress(clamped)
+            }
+        }
 
         if (firstUrl.isNotBlank()) {
-            onProgress(0.05f)
+            emitMonotonicProgress(0.06f)
             onStageUpdate(ProtectionScanStage.CHECKING_URL)
             when (val urlCheck = contentProtectionEngine.preCheckUrlBeforeExtraction(firstUrl, prefs)) {
                 is UrlSafetyInspector.InspectionResult.BlockedAdultUrl -> {
@@ -203,21 +230,34 @@ class DownloadRepository(
                     onStageUpdate(ProtectionScanStage.BLOCKED)
                     return ProtectedExtractionResult.Blocked(report)
                 }
-                is UrlSafetyInspector.InspectionResult.Clean -> Unit
+                is UrlSafetyInspector.InspectionResult.Clean -> {
+                    resolvedUrlHint = urlCheck.finalUrl
+                }
             }
         }
 
-        return when (val result = extractVideo(rawInput)) {
+        val extractionResult = extractVideo(
+            rawInput = rawInput,
+            resolvedUrlHint = resolvedUrlHint,
+            forceRefresh = forceRefresh,
+            onStageUpdate = onStageUpdate,
+            onProgress = emitMonotonicProgress
+        )
+
+        return when (extractionResult) {
             is VideoExtractorService.ExtractionResult.Error -> {
-                ProtectedExtractionResult.Error(result.message, result.suggestion)
+                ProtectedExtractionResult.Error(extractionResult.message, extractionResult.suggestion)
             }
             is VideoExtractorService.ExtractionResult.Success -> {
-                val video = result.video
+                val video = extractionResult.video
                 val report = contentProtectionEngine.analyzeExtractedMedia(
                     video = video,
                     preferences = prefs,
                     onStageUpdate = onStageUpdate,
-                    onProgress = onProgress
+                    onProgress = { protectionFrac ->
+                        // Map post-extraction protection scan into 0.80..1.0 so progress never jumps backwards
+                        emitMonotonicProgress(0.80f + protectionFrac.coerceIn(0f, 1f) * 0.20f)
+                    }
                 )
                 verifiedReports[video.sourceUrl] = report
                 if (firstUrl.isNotBlank()) verifiedReports[firstUrl] = report

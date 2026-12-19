@@ -844,7 +844,7 @@ private fun SafiMainApp(
                 extractionState = currentState,
                 preferences = uiState.preferences,
                 onDismiss = viewModel::dismissExtractionPopup,
-                onRetry = viewModel::analyzeCurrentUrl,
+                onRetry = viewModel::retryCurrentUrlAnalysis,
                 onSelectFormat = viewModel::selectFormat,
                 onSelectAudioFormat = viewModel::selectAudioFormat,
                 onCustomFileNameChange = viewModel::onCustomFileNameChange,

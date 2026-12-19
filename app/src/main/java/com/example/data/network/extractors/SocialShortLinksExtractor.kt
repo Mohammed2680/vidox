@@ -6,11 +6,26 @@ import com.example.domain.model.MediaFormatOption
 import com.example.domain.model.MediaType
 import com.example.domain.model.QualityUtils
 import com.example.domain.model.SocialPlatform
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
 import java.net.URLEncoder
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 class SocialShortLinksExtractor(private val client: OkHttpClient) {
 
@@ -166,7 +181,7 @@ class SocialShortLinksExtractor(private val client: OkHttpClient) {
         }
     }
 
-    fun extractXTwitter(url: String): Result<ExtractedVideo> {
+    suspend fun extractXTwitter(url: String): Result<ExtractedVideo> {
         val statusRegex = Regex("""(?:twitter\.com|x\.com)/([^/]+)/status/(\d+)""", RegexOption.IGNORE_CASE)
         val match = statusRegex.find(url)
             ?: return Result.failure(IllegalArgumentException("رابط منصة X لا يحتوي على معرّف تغريدة صالح."))
@@ -174,14 +189,42 @@ class SocialShortLinksExtractor(private val client: OkHttpClient) {
         val user = match.groupValues[1]
         val statusId = match.groupValues[2]
 
-        // Prefer fxtwitter first because it exposes all available MP4 bitrate/resolution variants!
-        tryFxTwitter(url, user, statusId)?.let { return Result.success(it) }
-        tryVxTwitter(url, user, statusId)?.let { return Result.success(it) }
+        // Prefer fxtwitter (exposes all MP4 bitrate/resolution variants), but launch vxtwitter
+        // immediately on failure OR after a short stagger delay if fxtwitter is slow.
+        val winner = coroutineScope {
+            val channel = Channel<Pair<String, ExtractedVideo?>>(capacity = Channel.UNLIMITED)
+            val fxFailed = CompletableDeferred<Unit>()
 
-        return Result.failure(IllegalStateException("تعذر العثور على فيديو في هذه التغريدة أو أنها خاصة."))
+            val fxJob = launch {
+                val res = tryFxTwitter(url, user, statusId)
+                if (res == null) fxFailed.complete(Unit)
+                channel.trySend("fx" to res)
+            }
+            val vxJob = launch {
+                withTimeoutOrNull(X_FALLBACK_STAGGER_MS) { fxFailed.await() }
+                val res = tryVxTwitter(url, user, statusId)
+                channel.trySend("vx" to res)
+            }
+
+            var chosen: ExtractedVideo? = null
+            repeat(2) {
+                val (source, candidate) = channel.receive()
+                if (candidate != null) {
+                    chosen = candidate
+                    if (source == "fx") vxJob.cancel() else fxJob.cancel()
+                    channel.close()
+                    return@coroutineScope chosen
+                }
+            }
+            channel.close()
+            chosen
+        }
+
+        return winner?.let { Result.success(it) }
+            ?: Result.failure(IllegalStateException("تعذر العثور على فيديو في هذه التغريدة أو أنها خاصة."))
     }
 
-    fun extractReddit(url: String): Result<ExtractedVideo> {
+    suspend fun extractReddit(url: String): Result<ExtractedVideo> {
         return try {
             val cleanBase = url.substringBefore("?").trimEnd('/')
             val jsonUrl = if (cleanBase.endsWith(".json")) cleanBase else "$cleanBase.json"
@@ -300,27 +343,32 @@ class SocialShortLinksExtractor(private val client: OkHttpClient) {
         }
     }
 
-    private fun probeRedditAudioUrl(fallbackUrl: String): String? {
+    private suspend fun probeRedditAudioUrl(fallbackUrl: String): String? = coroutineScope {
         val base = fallbackUrl.substringBefore("?").substringBeforeLast("/")
         val candidates = listOf(
             "$base/DASH_AUDIO_128.mp4",
             "$base/DASH_AUDIO_64.mp4",
             "$base/DASH_audio.mp4"
         )
-        for (candidate in candidates) {
-            try {
-                val head = Request.Builder()
-                    .url(candidate)
-                    .head()
-                    .header("User-Agent", DESKTOP_UA)
-                    .build()
-                client.newCall(head).execute().use { resp ->
-                    if (resp.isSuccessful) return candidate
+        // Probe all audio bitrates in parallel and return the highest-quality candidate that succeeds
+        val results = candidates.map { candidate ->
+            async {
+                val ok = try {
+                    val head = Request.Builder()
+                        .url(candidate)
+                        .head()
+                        .header("User-Agent", DESKTOP_UA)
+                        .build()
+                    executeCancellable(head).use { resp -> resp.isSuccessful }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                    false
                 }
-            } catch (_: Exception) {
+                if (ok) candidate else null
             }
-        }
-        return null
+        }.awaitAll()
+        results.firstOrNull { it != null }
     }
 
     fun extractPinterest(url: String): Result<ExtractedVideo> {
@@ -456,14 +504,14 @@ class SocialShortLinksExtractor(private val client: OkHttpClient) {
         }
     }
 
-    private fun tryFxTwitter(sourceUrl: String, user: String, statusId: String): ExtractedVideo? {
+    private suspend fun tryFxTwitter(sourceUrl: String, user: String, statusId: String): ExtractedVideo? {
         return try {
             val request = Request.Builder()
                 .url("https://api.fxtwitter.com/$user/status/$statusId")
                 .header("User-Agent", MOBILE_UA)
                 .header("Accept", "application/json")
                 .build()
-            client.newCall(request).execute().use { response ->
+            executeCancellable(request).use { response ->
                 if (!response.isSuccessful) return null
                 val tweet = JSONObject(response.body?.string().orEmpty()).optJSONObject("tweet") ?: return null
                 val text = tweet.optString("text").ifBlank { "فيديو من منصة X" }
@@ -554,12 +602,14 @@ class SocialShortLinksExtractor(private val client: OkHttpClient) {
                     extractorNote = "نسخة أصلية مباشرة من X"
                 )
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: Exception) {
             null
         }
     }
 
-    private fun tryVxTwitter(sourceUrl: String, user: String, statusId: String): ExtractedVideo? {
+    private suspend fun tryVxTwitter(sourceUrl: String, user: String, statusId: String): ExtractedVideo? {
         return try {
             val request = Request.Builder()
                 .url("https://api.vxtwitter.com/$user/status/$statusId")
@@ -567,7 +617,7 @@ class SocialShortLinksExtractor(private val client: OkHttpClient) {
                 .header("Accept", "application/json")
                 .build()
 
-            client.newCall(request).execute().use { response ->
+            executeCancellable(request).use { response ->
                 if (!response.isSuccessful) return null
                 val root = JSONObject(response.body?.string().orEmpty())
                 val text = root.optString("text").ifBlank { "فيديو من منصة X" }
@@ -622,10 +672,31 @@ class SocialShortLinksExtractor(private val client: OkHttpClient) {
                     extractorNote = "نسخة أصلية مباشرة من X"
                 )
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (_: Exception) {
             null
         }
     }
+
+    private suspend fun executeCancellable(request: Request): Response =
+        suspendCancellableCoroutine { cont ->
+            val call = client.newCall(request)
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) cont.resumeWithException(e)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    if (cont.isActive) {
+                        cont.resume(response)
+                    } else {
+                        response.close()
+                    }
+                }
+            })
+        }
 
     private fun extractMeta(html: String, propertyName: String): String? {
         val escaped = Regex.escape(propertyName)
@@ -643,6 +714,7 @@ class SocialShortLinksExtractor(private val client: OkHttpClient) {
     }
 
     companion object {
+        private const val X_FALLBACK_STAGGER_MS = 700L
         private const val MOBILE_UA =
             "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
         private const val DESKTOP_UA =

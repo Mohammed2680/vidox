@@ -85,11 +85,21 @@ class MetaPlatformsExtractor(private val client: OkHttpClient) {
     )
 
     private fun tryInstagramEmbedPages(sourceUrl: String, shortcode: String): IgAttemptResult {
-        val embedUrls = listOf(
-            "https://www.instagram.com/reel/$shortcode/embed/captioned/",
-            "https://www.instagram.com/p/$shortcode/embed/captioned/",
-            "https://www.instagram.com/reel/$shortcode/embed/"
-        )
+        val isPostOrTv = sourceUrl.contains("/p/", ignoreCase = true) ||
+            sourceUrl.contains("/tv/", ignoreCase = true)
+        val embedUrls = if (isPostOrTv) {
+            listOf(
+                "https://www.instagram.com/p/$shortcode/embed/captioned/",
+                "https://www.instagram.com/p/$shortcode/embed/",
+                "https://www.instagram.com/reel/$shortcode/embed/captioned/"
+            )
+        } else {
+            listOf(
+                "https://www.instagram.com/reel/$shortcode/embed/captioned/",
+                "https://www.instagram.com/p/$shortcode/embed/captioned/",
+                "https://www.instagram.com/reel/$shortcode/embed/"
+            )
+        }
         var reason = IgFailureReason.UNKNOWN
 
         for (embedUrl in embedUrls) {
@@ -381,10 +391,19 @@ class MetaPlatformsExtractor(private val client: OkHttpClient) {
             "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)",
             "WhatsApp/2.23.20.0 A"
         )
-        val targets = listOf(
-            "https://www.instagram.com/reel/$shortcode/",
-            "https://www.instagram.com/p/$shortcode/"
-        )
+        val isPostOrTv = sourceUrl.contains("/p/", ignoreCase = true) ||
+            sourceUrl.contains("/tv/", ignoreCase = true)
+        val targets = if (isPostOrTv) {
+            listOf(
+                "https://www.instagram.com/p/$shortcode/",
+                "https://www.instagram.com/reel/$shortcode/"
+            )
+        } else {
+            listOf(
+                "https://www.instagram.com/reel/$shortcode/",
+                "https://www.instagram.com/p/$shortcode/"
+            )
+        }
         var reason = IgFailureReason.UNKNOWN
 
         for (ua in uas) {
@@ -435,12 +454,23 @@ class MetaPlatformsExtractor(private val client: OkHttpClient) {
     }
 
     private fun tryInstagramEmbedMirrors(sourceUrl: String, shortcode: String): IgAttemptResult {
-        val mirrorUrls = listOf(
-            "https://d.ddinstagram.com/reel/$shortcode",
-            "https://d.ddinstagram.com/p/$shortcode",
-            "https://www.kkinstagram.com/reel/$shortcode",
-            "https://www.kkinstagram.com/p/$shortcode"
-        )
+        val isPostOrTv = sourceUrl.contains("/p/", ignoreCase = true) ||
+            sourceUrl.contains("/tv/", ignoreCase = true)
+        val mirrorUrls = if (isPostOrTv) {
+            listOf(
+                "https://d.ddinstagram.com/p/$shortcode",
+                "https://d.ddinstagram.com/reel/$shortcode",
+                "https://www.kkinstagram.com/p/$shortcode",
+                "https://www.kkinstagram.com/reel/$shortcode"
+            )
+        } else {
+            listOf(
+                "https://d.ddinstagram.com/reel/$shortcode",
+                "https://d.ddinstagram.com/p/$shortcode",
+                "https://www.kkinstagram.com/reel/$shortcode",
+                "https://www.kkinstagram.com/p/$shortcode"
+            )
+        }
         for (target in mirrorUrls) {
             try {
                 val request = Request.Builder()

@@ -263,7 +263,11 @@ private fun PopupLoadingContent(
     val strings = LocalAppStrings.current
     val stageTitle = when (scanStage) {
         ProtectionScanStage.CHECKING_URL ->
-            if (strings.isArabic) "جاري فحص الرابط والروابط المختصرة..." else "Checking URL & redirects..."
+            if (strings.isArabic) "جاري فحص الرابط والمنصة..." else "Inspecting link & platform..."
+        ProtectionScanStage.RESOLVING_SHORT_LINK ->
+            if (strings.isArabic) "جاري فك الرابط المختصر بسرعة..." else "Resolving short link..."
+        ProtectionScanStage.EXTRACTING_MEDIA ->
+            if (strings.isArabic) "جاري استخراج الجودات المتاحة..." else "Extracting available qualities..."
         ProtectionScanStage.SCANNING_METADATA ->
             if (strings.isArabic) "جاري تحليل بيانات المحتوى..." else "Analyzing media metadata..."
         ProtectionScanStage.ANALYZING_AUDIO_TEXT ->

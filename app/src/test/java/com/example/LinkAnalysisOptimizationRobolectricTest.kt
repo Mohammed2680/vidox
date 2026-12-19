@@ -1,0 +1,441 @@
+package com.example
+
+import com.example.data.network.VideoExtractorService
+import com.example.data.network.extractors.MetaPlatformsExtractor
+import com.example.data.network.extractors.SocialShortLinksExtractor
+import com.example.data.network.extractors.YouTubeExtractor
+import com.example.protection.ProtectionScanStage
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.runBlocking
+import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.IOException
+import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class LinkAnalysisOptimizationRobolectricTest {
+
+    private fun jsonResponse(chain: Interceptor.Chain, code: Int, body: String): Response {
+        return Response.Builder()
+            .request(chain.request())
+            .protocol(Protocol.HTTP_1_1)
+            .code(code)
+            .message(if (code in 200..299) "OK" else "ERR")
+            .body(body.toResponseBody("application/json".toMediaType()))
+            .build()
+    }
+
+    private fun htmlResponse(chain: Interceptor.Chain, code: Int, body: String): Response {
+        return Response.Builder()
+            .request(chain.request())
+            .protocol(Protocol.HTTP_1_1)
+            .code(code)
+            .message(if (code in 200..299) "OK" else "ERR")
+            .body(body.toResponseBody("text/html".toMediaType()))
+            .build()
+    }
+
+    private fun redirectResponse(chain: Interceptor.Chain, code: Int, location: String): Response {
+        return Response.Builder()
+            .request(chain.request())
+            .protocol(Protocol.HTTP_1_1)
+            .code(code)
+            .message("Found")
+            .header("Location", location)
+            .body("".toResponseBody("text/plain".toMediaType()))
+            .build()
+    }
+
+    private fun headResponse(chain: Interceptor.Chain, code: Int, contentLength: Long? = null): Response {
+        val builder = Response.Builder()
+            .request(chain.request())
+            .protocol(Protocol.HTTP_1_1)
+            .code(code)
+            .message(if (code in 200..299) "OK" else "ERR")
+            .body("".toResponseBody(null))
+        if (contentLength != null) {
+            builder.header("Content-Length", contentLength.toString())
+        }
+        return builder.build()
+    }
+
+    private fun sampleTikTokJson(title: String = "Fast Clip", hdSize: Long = 0L): String = """
+        {
+          "code": 0,
+          "msg": "success",
+          "data": {
+            "title": "$title",
+            "duration": 15,
+            "hdplay": "https://cdn.example.com/tiktok_hd.mp4",
+            "hd_size": $hdSize,
+            "play": "https://cdn.example.com/tiktok_sd.mp4",
+            "size": 0,
+            "author": { "nickname": "Creator" }
+          }
+        }
+    """.trimIndent()
+
+    @Test
+    fun canonicalUrlsSkipRedirectResolution_andShortenersRequireIt() {
+        val service = VideoExtractorService(OkHttpClient())
+
+        assertFalse(service.needsRedirectResolution("https://www.youtube.com/watch?v=dQw4w9WgXcQ"))
+        assertFalse(service.needsRedirectResolution("https://youtu.be/dQw4w9WgXcQ"))
+        assertFalse(service.needsRedirectResolution("https://www.instagram.com/reel/C12345/"))
+        assertFalse(service.needsRedirectResolution("https://www.tiktok.com/@user/video/1234567890"))
+        assertFalse(service.needsRedirectResolution("https://x.com/user/status/1234567890"))
+        assertFalse(service.needsRedirectResolution("https://www.reddit.com/r/videos/comments/abc/title/"))
+        assertFalse(service.needsRedirectResolution("https://cdn.example.com/video.mp4"))
+
+        assertTrue(service.needsRedirectResolution("https://vm.tiktok.com/YSJJPGLfSv/"))
+        assertTrue(service.needsRedirectResolution("https://vt.tiktok.com/ZS12345/"))
+        assertTrue(service.needsRedirectResolution("https://www.tiktok.com/t/ZP812345/"))
+        assertTrue(service.needsRedirectResolution("https://fb.watch/abc123/"))
+        assertTrue(service.needsRedirectResolution("https://www.facebook.com/share/r/12345/"))
+        assertTrue(service.needsRedirectResolution("https://bit.ly/3xyzabc"))
+        assertTrue(service.needsRedirectResolution("https://t.co/abc123"))
+    }
+
+    @Test
+    fun extractVideo_skipsRedirectsOnCanonicalUrl_andReturnsWithoutBlockingOnSizeProbe() = runBlocking {
+        val requests = Collections.synchronizedList(mutableListOf<String>())
+        val client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                requests.add("${req.method} ${req.url}")
+                when {
+                    req.url.host == "www.tikwm.com" -> jsonResponse(chain, 200, sampleTikTokJson(hdSize = 0L))
+                    req.url.host == "cdn.example.com" && req.method == "HEAD" ->
+                        headResponse(chain, 200, contentLength = 4_200_000L)
+                    else -> htmlResponse(chain, 404, "unexpected ${req.url}")
+                }
+            }
+            .build()
+
+        val service = VideoExtractorService(client)
+        val result = service.extractVideo("https://www.tiktok.com/@creator/video/7400000000000000001")
+        assertTrue(result is VideoExtractorService.ExtractionResult.Success)
+        val video = (result as VideoExtractorService.ExtractionResult.Success).video
+
+        // Only tikwm API call should have happened: NO redirect HEAD/GET on tiktok.com, NO CDN size probe yet
+        assertEquals(1, requests.size)
+        assertTrue(requests.first().startsWith("GET https://www.tikwm.com/api/"))
+        assertTrue(video.formats.all { it.estimatedSizeBytes == null })
+
+        // Asynchronous enrichment fills sizes afterwards via probeClient
+        val enriched = service.enrichMissingSizes(video)
+        assertTrue(enriched.formats.all { it.estimatedSizeBytes == 4_200_000L })
+        assertTrue(requests.any { it.startsWith("HEAD https://cdn.example.com/") })
+    }
+
+    @Test
+    fun resolvedUrlHint_skipsDuplicateRedirectResolution_andManualRedirectUsesHeadOnly() = runBlocking {
+        val requests = Collections.synchronizedList(mutableListOf<String>())
+        val client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                requests.add("${req.method} ${req.url}")
+                when {
+                    req.url.host == "vm.tiktok.com" ->
+                        redirectResponse(chain, 302, "https://www.tiktok.com/@creator/video/7400000000000000002")
+                    req.url.host == "www.tikwm.com" -> jsonResponse(chain, 200, sampleTikTokJson())
+                    else -> htmlResponse(chain, 404, "unexpected")
+                }
+            }
+            .build()
+
+        val service = VideoExtractorService(client)
+
+        // When hint is provided, vm.tiktok.com is NOT hit at all
+        val withHint = service.extractVideo(
+            rawInput = "https://vm.tiktok.com/SHORT1/",
+            resolvedUrlHint = "https://www.tiktok.com/@creator/video/7400000000000000002"
+        )
+        assertTrue(withHint is VideoExtractorService.ExtractionResult.Success)
+        assertTrue(requests.none { it.contains("vm.tiktok.com") })
+
+        requests.clear()
+        val stages = Collections.synchronizedList(mutableListOf<ProtectionScanStage>())
+        val progress = Collections.synchronizedList(mutableListOf<Float>())
+
+        // Without hint, vm.tiktok.com is resolved via single HEAD hop (never GETs destination HTML)
+        val withoutHint = service.extractVideo(
+            rawInput = "https://vm.tiktok.com/SHORT2/",
+            onStageUpdate = { stages.add(it) },
+            onProgress = { progress.add(it) }
+        )
+        assertTrue(withoutHint is VideoExtractorService.ExtractionResult.Success)
+        assertEquals(1, requests.count { it.startsWith("HEAD https://vm.tiktok.com/SHORT2/") })
+        assertTrue(requests.none { it.contains("GET https://www.tiktok.com/") })
+        assertTrue(stages.contains(ProtectionScanStage.RESOLVING_SHORT_LINK))
+        assertTrue(stages.contains(ProtectionScanStage.EXTRACTING_MEDIA))
+        assertEquals(progress.sorted(), progress)
+    }
+
+    @Test
+    fun extractionCache_hitsAcrossTrackingParams_doesNotCacheErrors_andRespectsForceRefresh() = runBlocking {
+        val apiCalls = AtomicInteger(0)
+        val shouldFail = AtomicBoolean(true)
+
+        val client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                if (req.url.host == "www.tikwm.com") {
+                    apiCalls.incrementAndGet()
+                    if (shouldFail.get()) {
+                        jsonResponse(chain, 500, """{"code":1,"msg":"temporary"}""")
+                    } else {
+                        jsonResponse(chain, 200, sampleTikTokJson(title = "Call ${apiCalls.get()}"))
+                    }
+                } else {
+                    htmlResponse(chain, 404, "unexpected")
+                }
+            }
+            .build()
+
+        val service = VideoExtractorService(client)
+        val baseUrl = "https://www.tiktok.com/@creator/video/7400000000000000003"
+
+        // Error is NOT cached
+        val err = service.extractVideo(baseUrl)
+        assertTrue(err is VideoExtractorService.ExtractionResult.Error)
+        assertEquals(1, apiCalls.get())
+
+        shouldFail.set(false)
+        val firstSuccess = service.extractVideo(baseUrl)
+        assertTrue(firstSuccess is VideoExtractorService.ExtractionResult.Success)
+        assertEquals(2, apiCalls.get())
+
+        // Same link with tracking query params hits cache (0 extra network calls)
+        val cachedHit = service.extractVideo("$baseUrl/?utm_source=share&fbclid=abc123&is_from_webapp=1")
+        assertTrue(cachedHit is VideoExtractorService.ExtractionResult.Success)
+        assertEquals(2, apiCalls.get())
+
+        // forceRefresh bypasses cache
+        val refreshed = service.extractVideo(baseUrl, forceRefresh = true)
+        assertTrue(refreshed is VideoExtractorService.ExtractionResult.Success)
+        assertEquals(3, apiCalls.get())
+    }
+
+    @Test
+    fun concurrentIdenticalExtractions_shareSingleInFlightRequest() = runBlocking {
+        val apiCalls = AtomicInteger(0)
+        val client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                if (chain.request().url.host == "www.tikwm.com") {
+                    apiCalls.incrementAndGet()
+                    Thread.sleep(150L)
+                    jsonResponse(chain, 200, sampleTikTokJson(title = "Shared"))
+                } else {
+                    htmlResponse(chain, 404, "unexpected")
+                }
+            }
+            .build()
+
+        val service = VideoExtractorService(client)
+        val url = "https://www.tiktok.com/@creator/video/7400000000000000004"
+
+        val results = (1..3).map {
+            async { service.extractVideo(url) }
+        }.awaitAll()
+
+        assertTrue(results.all { it is VideoExtractorService.ExtractionResult.Success })
+        assertEquals(1, apiCalls.get())
+    }
+
+    @Test
+    fun youtubeExtractor_runsPrimaryClientsInParallel_andSkipsAndroidFallbackOnStrongResult() = runBlocking {
+        val bothStarted = CountDownLatch(2)
+        val androidFallbackCalled = AtomicBoolean(false)
+
+        val client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val buf = Buffer()
+                req.body?.writeTo(buf)
+                val body = buf.readUtf8()
+                if (body.contains("\"clientName\":\"ANDROID\"")) {
+                    androidFallbackCalled.set(true)
+                    return@addInterceptor jsonResponse(chain, 500, "{}")
+                }
+                if (body.contains("\"clientName\":\"ANDROID_VR\"") || body.contains("\"clientName\":\"IOS\"")) {
+                    bothStarted.countDown()
+                    // Wait briefly so both clients prove they started concurrently
+                    bothStarted.await(500, TimeUnit.MILLISECONDS)
+                }
+                val strongJson = """
+                    {
+                      "playabilityStatus": { "status": "OK" },
+                      "videoDetails": { "title": "YT Fast", "author": "Channel", "lengthSeconds": "30" },
+                      "streamingData": {
+                        "formats": [
+                          { "itag": 22, "url": "https://cdn.yt.test/720.mp4", "mimeType": "video/mp4; codecs=\"avc1.64001F\"", "width": 1280, "height": 720, "qualityLabel": "720p" }
+                        ],
+                        "adaptiveFormats": [
+                          { "itag": 137, "url": "https://cdn.yt.test/1080.mp4", "mimeType": "video/mp4; codecs=\"avc1.640028\"", "width": 1920, "height": 1080, "qualityLabel": "1080p" },
+                          { "itag": 140, "url": "https://cdn.yt.test/audio.m4a", "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "bitrate": 128000 }
+                        ]
+                      }
+                    }
+                """.trimIndent()
+                jsonResponse(chain, 200, strongJson)
+            }
+            .build()
+
+        val extractor = YouTubeExtractor(client)
+        val result = extractor.extract("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+
+        assertTrue(result.isSuccess)
+        assertEquals(0L, bothStarted.count)
+        assertFalse(androidFallbackCalled.get())
+        assertTrue(result.getOrThrow().formats.any { it.height == 1080 })
+    }
+
+    @Test
+    fun xExtractor_fallsBackImmediatelyToVxTwitter_whenFxTwitterFails() = runBlocking {
+        val calledHosts = Collections.synchronizedList(mutableListOf<String>())
+        val client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val host = chain.request().url.host
+                calledHosts.add(host)
+                when (host) {
+                    "api.fxtwitter.com" -> jsonResponse(chain, 502, "{}")
+                    "api.vxtwitter.com" -> jsonResponse(
+                        chain,
+                        200,
+                        """
+                        {
+                          "text": "Clip from X",
+                          "user_name": "Tester",
+                          "media_extended": [
+                            { "type": "video", "url": "https://video.twimg.com/720x1280/clip.mp4", "duration_millis": 10000 }
+                          ]
+                        }
+                        """.trimIndent()
+                    )
+                    else -> htmlResponse(chain, 404, "")
+                }
+            }
+            .build()
+
+        val startMs = System.currentTimeMillis()
+        val result = SocialShortLinksExtractor(client).extractXTwitter("https://x.com/tester/status/123456789")
+        val elapsedMs = System.currentTimeMillis() - startMs
+
+        assertTrue(result.isSuccess)
+        assertTrue(calledHosts.contains("api.fxtwitter.com"))
+        assertTrue(calledHosts.contains("api.vxtwitter.com"))
+        // Immediate fallback on failure should NOT wait for the 700ms stagger timeout
+        assertTrue("Expected fast fallback (< 650ms), took ${elapsedMs}ms", elapsedMs < 650L)
+    }
+
+    @Test
+    fun redditExtractor_probesAudioBitratesInParallel_andPicksHighestAvailable() = runBlocking {
+        val allProbesStarted = CountDownLatch(3)
+        val client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val url = req.url.toString()
+                when {
+                    url.endsWith(".json") -> jsonResponse(
+                        chain,
+                        200,
+                        """
+                        [
+                          {
+                            "data": {
+                              "children": [
+                                {
+                                  "data": {
+                                    "title": "Reddit Fast",
+                                    "author": "op",
+                                    "secure_media": {
+                                      "reddit_video": {
+                                        "duration": 10,
+                                        "fallback_url": "https://v.redd.it/xyz/DASH_720.mp4",
+                                        "width": 1280,
+                                        "height": 720,
+                                        "is_gif": false
+                                      }
+                                    }
+                                  }
+                                }
+                              ]
+                            }
+                          }
+                        ]
+                        """.trimIndent()
+                    )
+                    req.method == "HEAD" && url.contains("DASH_") -> {
+                        allProbesStarted.countDown()
+                        allProbesStarted.await(500, TimeUnit.MILLISECONDS)
+                        if (url.endsWith("DASH_AUDIO_128.mp4")) {
+                            headResponse(chain, 404)
+                        } else {
+                            headResponse(chain, 200, 150_000L)
+                        }
+                    }
+                    else -> throw IOException("Unexpected $url")
+                }
+            }
+            .build()
+
+        val result = SocialShortLinksExtractor(client)
+            .extractReddit("https://www.reddit.com/r/test/comments/abc123/reddit_fast/")
+
+        assertTrue(result.isSuccess)
+        assertEquals(0L, allProbesStarted.count)
+        val videoFmt = result.getOrThrow().formats.first()
+        assertEquals("https://v.redd.it/xyz/DASH_AUDIO_64.mp4", videoFmt.audioDownloadUrl)
+    }
+
+    @Test
+    fun instagramExtractor_prioritizesMatchingPostPathBeforeReel() {
+        val requestedUrls = Collections.synchronizedList(mutableListOf<String>())
+        val client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val url = chain.request().url.toString()
+                requestedUrls.add(url)
+                if (url.contains("/p/POST123/embed/captioned/")) {
+                    htmlResponse(
+                        chain,
+                        200,
+                        """
+                        <html><body>
+                        <div class="UsernameText">creator</div>
+                        <script>{"video_versions":[{"width":1080,"height":1920,"url":"https:\/\/cdn.ig.test\/vid.mp4"}]}</script>
+                        </body></html>
+                        """.trimIndent()
+                    )
+                } else {
+                    htmlResponse(chain, 404, "Not Found")
+                }
+            }
+            .build()
+
+        val result = MetaPlatformsExtractor(client)
+            .extractInstagram("https://www.instagram.com/p/POST123/")
+
+        assertTrue(result.isSuccess)
+        assertEquals(1, requestedUrls.size)
+        assertEquals("https://www.instagram.com/p/POST123/embed/captioned/", requestedUrls.first())
+    }
+}

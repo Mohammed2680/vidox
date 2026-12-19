@@ -162,7 +162,7 @@ class DynamicVideoQualitiesRobolectricTest {
         """.trimIndent()
 
         val client = mockClient { req -> jsonResponse(req, fakePlayerJson) }
-        val result = YouTubeExtractor(client).extract("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+        val result = runBlocking { YouTubeExtractor(client).extract("https://www.youtube.com/watch?v=dQw4w9WgXcQ") }
         assertTrue(result.isSuccess)
         val video = result.getOrThrow()
 
@@ -261,7 +261,7 @@ class DynamicVideoQualitiesRobolectricTest {
             }
         }
 
-        val res = SocialShortLinksExtractor(client).extractReddit("https://www.reddit.com/r/videos/comments/xyz/sample")
+        val res = runBlocking { SocialShortLinksExtractor(client).extractReddit("https://www.reddit.com/r/videos/comments/xyz/sample") }
         assertTrue(res.isSuccess)
         val video = res.getOrThrow()
         val vids = video.formats.filter { !it.isAudioOnly }
@@ -301,7 +301,7 @@ class DynamicVideoQualitiesRobolectricTest {
         """.trimIndent()
 
         val client = mockClient { req -> jsonResponse(req, fxJson) }
-        val res = SocialShortLinksExtractor(client).extractXTwitter("https://x.com/clipper/status/123456789")
+        val res = runBlocking { SocialShortLinksExtractor(client).extractXTwitter("https://x.com/clipper/status/123456789") }
         assertTrue(res.isSuccess)
         val vids = res.getOrThrow().formats.filter { !it.isAudioOnly }
         assertEquals(listOf("1080p", "720p", "480p", "360p", "240p"), vids.map { it.qualityBadge })

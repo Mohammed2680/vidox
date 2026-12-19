@@ -10,22 +10,58 @@ import com.example.domain.model.ExtractedVideo
 import com.example.domain.model.MediaFormatOption
 import com.example.domain.model.MediaType
 import com.example.domain.model.SocialPlatform
+import com.example.protection.ProtectionScanStage
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.net.URI
+import java.util.Collections
+import java.util.LinkedHashMap
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 class VideoExtractorService(
-    private val client: OkHttpClient = defaultOkHttpClient()
+    private val client: OkHttpClient = defaultOkHttpClient(),
+    private val probeClient: OkHttpClient = defaultProbeClient(client)
 ) {
     private val youTubeExtractor = YouTubeExtractor(client)
     private val metaExtractor = MetaPlatformsExtractor(client)
     private val shortLinksExtractor = SocialShortLinksExtractor(client)
     private val cobaltAndHtmlExtractor = CobaltAndHtmlExtractor(client)
+    private val redirectClient: OkHttpClient = client.newBuilder()
+        .connectTimeout(REDIRECT_CONNECT_TIMEOUT_SEC, TimeUnit.SECONDS)
+        .readTimeout(REDIRECT_READ_TIMEOUT_SEC, TimeUnit.SECONDS)
+        .writeTimeout(REDIRECT_READ_TIMEOUT_SEC, TimeUnit.SECONDS)
+        .callTimeout(REDIRECT_CALL_TIMEOUT_SEC, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
+
+    private val sharedScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val inFlightExtractions = ConcurrentHashMap<String, Deferred<ExtractionResult>>()
+    private val extractionCache: MutableMap<String, CachedExtraction> = Collections.synchronizedMap(
+        object : LinkedHashMap<String, CachedExtraction>(MAX_CACHE_ENTRIES, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedExtraction>?): Boolean {
+                return size > MAX_CACHE_ENTRIES
+            }
+        }
+    )
+
+    private data class CachedExtraction(
+        val video: ExtractedVideo,
+        val storedAtMs: Long
+    )
 
     sealed class ExtractionResult {
         data class Success(val video: ExtractedVideo) : ExtractionResult()
@@ -34,7 +70,11 @@ class VideoExtractorService(
 
     suspend fun extractVideo(
         rawInput: String,
-        cobaltBaseUrl: String = DEFAULT_COBALT_ENDPOINT
+        cobaltBaseUrl: String = DEFAULT_COBALT_ENDPOINT,
+        resolvedUrlHint: String? = null,
+        forceRefresh: Boolean = false,
+        onStageUpdate: (ProtectionScanStage) -> Unit = {},
+        onProgress: (Float) -> Unit = {}
     ): ExtractionResult = withContext(Dispatchers.IO) {
         val cleanUrl = extractFirstUrl(rawInput)
             ?: return@withContext ExtractionResult.Error(
@@ -42,8 +82,96 @@ class VideoExtractorService(
                 suggestion = "تأكد من نسخ الرابط كاملاً يبدأ بـ https:// من زر المشاركة في التطبيق."
             )
 
-        val resolvedUrl = resolveRedirects(cleanUrl)
+        val effectiveHint = resolvedUrlHint?.trim()?.takeIf { it.startsWith("http", ignoreCase = true) }
+        val cacheKey = buildCacheKey(effectiveHint ?: cleanUrl, cobaltBaseUrl)
+        val rawCacheKey = buildCacheKey(cleanUrl, cobaltBaseUrl)
+        onProgress(0.12f)
+
+        if (!forceRefresh) {
+            getCached(cacheKey)?.let { cached ->
+                onProgress(0.78f)
+                return@withContext ExtractionResult.Success(cached)
+            }
+            if (rawCacheKey != cacheKey) {
+                getCached(rawCacheKey)?.let { cached ->
+                    onProgress(0.78f)
+                    return@withContext ExtractionResult.Success(cached)
+                }
+            }
+        }
+
+        // Reuse an active in-flight extraction for the exact same canonical link unless forcing refresh
+        if (!forceRefresh) {
+            inFlightExtractions[cacheKey]?.takeIf { it.isActive }?.let { existing ->
+                val result = existing.await()
+                if (result is ExtractionResult.Success) {
+                    onProgress(0.78f)
+                }
+                return@withContext result
+            }
+        }
+
+        val deferred = sharedScope.async {
+            performExtraction(
+                cleanUrl = cleanUrl,
+                resolvedUrlHint = effectiveHint,
+                cobaltBaseUrl = cobaltBaseUrl,
+                onStageUpdate = onStageUpdate,
+                onProgress = onProgress
+            )
+        }
+
+        if (!forceRefresh) {
+            val raced = inFlightExtractions.putIfAbsent(cacheKey, deferred)
+            if (raced != null && raced.isActive) {
+                deferred.cancel()
+                val result = raced.await()
+                if (result is ExtractionResult.Success) {
+                    onProgress(0.78f)
+                }
+                return@withContext result
+            }
+        }
+
+        deferred.invokeOnCompletion {
+            inFlightExtractions.remove(cacheKey, deferred)
+        }
+
+        try {
+            val result = deferred.await()
+            if (result is ExtractionResult.Success) {
+                putCached(rawCacheKey, result.video)
+                putCached(cacheKey, result.video)
+                putCached(buildCacheKey(result.video.sourceUrl, cobaltBaseUrl), result.video)
+            }
+            result
+        } catch (ce: CancellationException) {
+            deferred.cancel(ce)
+            throw ce
+        }
+    }
+
+    private suspend fun performExtraction(
+        cleanUrl: String,
+        resolvedUrlHint: String?,
+        cobaltBaseUrl: String,
+        onStageUpdate: (ProtectionScanStage) -> Unit,
+        onProgress: (Float) -> Unit
+    ): ExtractionResult {
+        val resolvedUrl = when {
+            !resolvedUrlHint.isNullOrBlank() && resolvedUrlHint != cleanUrl -> resolvedUrlHint
+            !resolvedUrlHint.isNullOrBlank() && !needsRedirectResolution(resolvedUrlHint) -> resolvedUrlHint
+            needsRedirectResolution(cleanUrl) -> {
+                onStageUpdate(ProtectionScanStage.RESOLVING_SHORT_LINK)
+                onProgress(0.22f)
+                resolveRedirectsFast(cleanUrl)
+            }
+            else -> cleanUrl
+        }
+
         val platform = SocialPlatform.detectFromUrl(resolvedUrl)
+        onStageUpdate(ProtectionScanStage.EXTRACTING_MEDIA)
+        onProgress(0.40f)
 
         if (isDirectMediaUrl(resolvedUrl)) {
             val ext = guessExtension(resolvedUrl)
@@ -69,10 +197,11 @@ class VideoExtractorService(
                     )
                 )
             )
-            return@withContext ExtractionResult.Success(populateMissingSizes(directVideo))
+            onProgress(0.78f)
+            return ExtractionResult.Success(directVideo)
         }
 
-        // 1. Native platform-specific extractors
+        // 1. Native platform-specific extractors (return immediately once streams are parsed)
         val nativeResult: Result<ExtractedVideo>? = when (platform) {
             SocialPlatform.TIKTOK -> shortLinksExtractor.extractTikTok(resolvedUrl)
             SocialPlatform.X_TWITTER -> shortLinksExtractor.extractXTwitter(resolvedUrl)
@@ -87,7 +216,8 @@ class VideoExtractorService(
         }
 
         if (nativeResult != null && nativeResult.isSuccess) {
-            return@withContext ExtractionResult.Success(populateMissingSizes(nativeResult.getOrThrow()))
+            onProgress(0.78f)
+            return ExtractionResult.Success(nativeResult.getOrThrow())
         }
 
         // 2. Optional custom Cobalt endpoint
@@ -96,17 +226,21 @@ class VideoExtractorService(
             !customEndpoint.contains("api.cobalt.tools", ignoreCase = true)
 
         if (hasCustomCobalt) {
+            onProgress(0.60f)
             val cobaltResult = cobaltAndHtmlExtractor.extractViaCobalt(resolvedUrl, platform, customEndpoint)
             if (cobaltResult.isSuccess) {
-                return@withContext ExtractionResult.Success(populateMissingSizes(cobaltResult.getOrThrow()))
+                onProgress(0.78f)
+                return ExtractionResult.Success(cobaltResult.getOrThrow())
             }
         }
 
         // 3. OpenGraph / HTML5 video tag fallback for general pages
         if (platform == SocialPlatform.DIRECT || platform == SocialPlatform.FACEBOOK || platform == SocialPlatform.THREADS) {
+            onProgress(0.68f)
             val ogResult = cobaltAndHtmlExtractor.extractViaOpenGraph(resolvedUrl, platform)
             if (ogResult.isSuccess) {
-                return@withContext ExtractionResult.Success(populateMissingSizes(ogResult.getOrThrow()))
+                onProgress(0.78f)
+                return ExtractionResult.Success(ogResult.getOrThrow())
             }
         }
 
@@ -128,7 +262,29 @@ class VideoExtractorService(
                 "تأكد من نسخ الرابط مباشرة من خيار المشاركة في المنصة وحاول مجدداً."
         }
 
-        ExtractionResult.Error(errorMsg, suggestion)
+        return ExtractionResult.Error(errorMsg, suggestion)
+    }
+
+    /**
+     * Asynchronously fills missing format/audio byte sizes using fast HEAD/Range probes.
+     * Call this AFTER displaying extraction results so the UI never waits on slow CDNs.
+     */
+    suspend fun enrichMissingSizes(video: ExtractedVideo): ExtractedVideo = withContext(Dispatchers.IO) {
+        val needsProbe = video.formats.any { fmt ->
+            (fmt.estimatedSizeBytes == null || fmt.estimatedSizeBytes <= 0L) ||
+                (fmt.requiresAudioMerge && !fmt.audioDownloadUrl.isNullOrBlank() && (fmt.audioSizeBytes ?: 0L) <= 0L)
+        }
+        if (!needsProbe) return@withContext video
+
+        val enriched = populateMissingSizes(video)
+        if (enriched != video) {
+            putCached(buildCacheKey(video.sourceUrl, DEFAULT_COBALT_ENDPOINT), enriched)
+        }
+        enriched
+    }
+
+    fun clearCache() {
+        extractionCache.clear()
     }
 
     suspend fun extractBatch(
@@ -170,11 +326,7 @@ class VideoExtractorService(
                 val resolvedAudioSize = fmt.audioSizeBytes?.takeIf { it > 0L }
                     ?: fmt.audioDownloadUrl?.let { probedAudioSizes[it] }
                 val videoSize = if (fmt.estimatedSizeBytes != null && fmt.estimatedSizeBytes > 0L) {
-                    if (fmt.requiresAudioMerge && fmt.audioSizeBytes != null && fmt.audioSizeBytes > 0L) {
-                        fmt.estimatedSizeBytes // Already combined
-                    } else {
-                        fmt.estimatedSizeBytes
-                    }
+                    fmt.estimatedSizeBytes
                 } else {
                     probeContentLength(fmt.downloadUrl)
                 }
@@ -216,7 +368,7 @@ class VideoExtractorService(
                 .head()
                 .header("User-Agent", DESKTOP_USER_AGENT)
                 .build()
-            client.newCall(headReq).execute().use { resp ->
+            probeClient.newCall(headReq).execute().use { resp ->
                 if (resp.isSuccessful) {
                     val len = resp.header("Content-Length")?.toLongOrNull()
                     if (len != null && len > 0L) return len
@@ -228,7 +380,7 @@ class VideoExtractorService(
                 .header("Range", "bytes=0-0")
                 .header("User-Agent", DESKTOP_USER_AGENT)
                 .build()
-            client.newCall(rangeReq).execute().use { resp ->
+            probeClient.newCall(rangeReq).execute().use { resp ->
                 val contentRange = resp.header("Content-Range")
                 val total = contentRange?.substringAfterLast("/")?.toLongOrNull()
                 if (total != null && total > 0L) return total
@@ -239,25 +391,103 @@ class VideoExtractorService(
         }
     }
 
-    private fun resolveRedirects(url: String): String {
-        val headResult = tryResolveWithMethod(url, useHead = true)
-        if (headResult != null) return headResult
-        return tryResolveWithMethod(url, useHead = false) ?: url
+    /**
+     * Resolves HTTP redirects for shortened links using manual hop traversal without ever
+     * downloading the destination HTML body.
+     */
+    private fun resolveRedirectsFast(url: String): String {
+        var current = url
+        repeat(MAX_REDIRECT_HOPS) {
+            val next = resolveSingleHop(current, useHead = true)
+                ?: resolveSingleHop(current, useHead = false)
+                ?: return current
+            if (next == current) return current
+            current = next
+            if (!needsRedirectResolution(current)) return current
+        }
+        return current
     }
 
-    private fun tryResolveWithMethod(url: String, useHead: Boolean): String? {
+    private fun resolveSingleHop(url: String, useHead: Boolean): String? {
         return try {
             val builder = Request.Builder()
                 .url(url)
                 .header("User-Agent", DESKTOP_USER_AGENT)
             if (useHead) builder.head() else builder.get()
-            client.newCall(builder.build()).execute().use { response ->
-                if (response.isSuccessful || response.isRedirect) {
-                    response.request.url.toString()
-                } else {
-                    null
+            redirectClient.newCall(builder.build()).execute().use { response ->
+                val location = response.header("Location")?.trim()
+                if (response.isRedirect && !location.isNullOrBlank()) {
+                    return response.request.url.resolve(location)?.toString() ?: location
                 }
+                if (useHead && response.code in listOf(400, 403, 405, 501)) {
+                    return null
+                }
+                // Reached final response without redirect
+                url
             }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    internal fun needsRedirectResolution(url: String): Boolean {
+        val host = extractNormalizedHost(url) ?: return false
+        if (host in KNOWN_SHORTENER_HOSTS) return true
+        // fb.com/share/... or facebook.com/share/... redirects to the actual video/reel URL
+        val path = runCatching { URI(url).path?.lowercase(Locale.ROOT).orEmpty() }.getOrDefault("")
+        if ((host == "facebook.com" || host == "www.facebook.com" || host == "m.facebook.com" || host == "fb.com") &&
+            (path.startsWith("/share/") || path.startsWith("/watch/?"))
+        ) {
+            return true
+        }
+        if ((host == "tiktok.com" || host == "www.tiktok.com") && path.startsWith("/t/")) {
+            return true
+        }
+        return false
+    }
+
+    private fun getCached(key: String): ExtractedVideo? {
+        val entry = extractionCache[key] ?: return null
+        if (System.currentTimeMillis() - entry.storedAtMs > CACHE_TTL_MS) {
+            extractionCache.remove(key)
+            return null
+        }
+        return entry.video
+    }
+
+    private fun putCached(key: String, video: ExtractedVideo) {
+        extractionCache[key] = CachedExtraction(video, System.currentTimeMillis())
+    }
+
+    internal fun buildCacheKey(rawUrl: String, cobaltBaseUrl: String): String {
+        val trimmed = rawUrl.trim()
+        val normalizedUrl = try {
+            val uri = URI(trimmed)
+            val scheme = (uri.scheme ?: "https").lowercase(Locale.ROOT)
+            val host = uri.host?.lowercase(Locale.ROOT)?.removePrefix("www.") ?: return "$trimmed|${cobaltBaseUrl.trim()}"
+            val path = uri.rawPath.orEmpty().trimEnd('/')
+            val query = uri.rawQuery
+                ?.split("&")
+                ?.filter { pair ->
+                    val name = pair.substringBefore("=").lowercase(Locale.ROOT)
+                    name.isNotBlank() && name !in TRACKING_QUERY_PARAMS && !name.startsWith("utm_")
+                }
+                ?.sorted()
+                ?.joinToString("&")
+                ?.takeIf { it.isNotBlank() }
+            buildString {
+                append(scheme).append("://").append(host).append(path)
+                if (query != null) append("?").append(query)
+            }
+        } catch (_: Exception) {
+            trimmed.substringBefore("#")
+        }
+        return "$normalizedUrl|${cobaltBaseUrl.trim()}"
+    }
+
+    private fun extractNormalizedHost(url: String): String? {
+        return try {
+            URI(url.trim()).host?.lowercase(Locale.ROOT)?.removePrefix("www.")
         } catch (_: Exception) {
             null
         }
@@ -311,15 +541,60 @@ class VideoExtractorService(
 
     companion object {
         const val DEFAULT_COBALT_ENDPOINT = ""
+        private const val CACHE_TTL_MS = 5L * 60L * 1000L
+        private const val MAX_CACHE_ENTRIES = 64
+        private const val MAX_REDIRECT_HOPS = 5
+        private const val REDIRECT_CONNECT_TIMEOUT_SEC = 4L
+        private const val REDIRECT_READ_TIMEOUT_SEC = 5L
+        private const val REDIRECT_CALL_TIMEOUT_SEC = 7L
+
         private const val DESKTOP_USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 
+        private val KNOWN_SHORTENER_HOSTS = setOf(
+            "vm.tiktok.com", "vt.tiktok.com",
+            "instagr.am",
+            "fb.watch", "fb.com",
+            "redd.it",
+            "pin.it",
+            "t.snapchat.com",
+            "t.co",
+            "bit.ly", "tinyurl.com", "rb.gy", "is.gd", "ow.ly", "shorturl.at",
+            "cutt.ly", "buff.ly", "goo.gl", "t.ly", "rebrand.ly", "lnkd.in",
+            "s.id", "x.gd", "v.gd", "tiny.cc", "bl.ink", "short.io", "adf.ly"
+        )
+
+        private val TRACKING_QUERY_PARAMS = setOf(
+            "fbclid", "igshid", "igsh", "si", "ref", "ref_src", "ref_url",
+            "feature", "share_id", "is_from_webapp", "sender_device", "_r",
+            "_t", "checksum", "sec_uid", "u_code"
+        )
+
         fun defaultOkHttpClient(): OkHttpClient {
+            val dispatcher = Dispatcher().apply {
+                maxRequests = 24
+                maxRequestsPerHost = 12
+            }
             return OkHttpClient.Builder()
-                .connectTimeout(15, TimeUnit.SECONDS)
-                .readTimeout(25, TimeUnit.SECONDS)
+                .connectionPool(ConnectionPool(12, 3, TimeUnit.MINUTES))
+                .dispatcher(dispatcher)
+                .connectTimeout(7, TimeUnit.SECONDS)
+                .readTimeout(10, TimeUnit.SECONDS)
+                .writeTimeout(10, TimeUnit.SECONDS)
+                .callTimeout(15, TimeUnit.SECONDS)
+                .retryOnConnectionFailure(true)
                 .followRedirects(true)
                 .followSslRedirects(true)
+                .build()
+        }
+
+        fun defaultProbeClient(baseClient: OkHttpClient): OkHttpClient {
+            return baseClient.newBuilder()
+                .connectTimeout(3, TimeUnit.SECONDS)
+                .readTimeout(4, TimeUnit.SECONDS)
+                .writeTimeout(4, TimeUnit.SECONDS)
+                .callTimeout(5, TimeUnit.SECONDS)
+                .retryOnConnectionFailure(false)
                 .build()
         }
     }

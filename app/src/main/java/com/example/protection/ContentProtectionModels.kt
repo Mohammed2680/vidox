@@ -24,6 +24,8 @@ enum class DetectionSource {
 enum class ProtectionScanStage {
     IDLE,
     CHECKING_URL,
+    RESOLVING_SHORT_LINK,
+    EXTRACTING_MEDIA,
     SCANNING_METADATA,
     SCANNING_THUMBNAIL,
     SCANNING_VIDEO_FRAMES,

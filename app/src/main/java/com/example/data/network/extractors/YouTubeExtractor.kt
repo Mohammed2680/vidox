@@ -5,20 +5,31 @@ import com.example.domain.model.MediaFormatOption
 import com.example.domain.model.MediaType
 import com.example.domain.model.QualityUtils
 import com.example.domain.model.SocialPlatform
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 class YouTubeExtractor(private val client: OkHttpClient) {
 
-    fun extract(url: String): Result<ExtractedVideo> {
+    suspend fun extract(url: String): Result<ExtractedVideo> {
         val videoId = extractVideoId(url)
             ?: return Result.failure(IllegalArgumentException("تعذر قراءة معرّف فيديو يوتيوب من الرابط."))
 
-        val clients = listOf(
+        val primaryClients = listOf(
             InnerTubeClient(
                 name = "ANDROID_VR",
                 version = "1.60.19",
@@ -30,44 +41,85 @@ class YouTubeExtractor(private val client: OkHttpClient) {
                 version = "19.29.1",
                 userAgent = "com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)",
                 extraContext = mapOf("deviceModel" to "iPhone16,2")
-            ),
-            InnerTubeClient(
-                name = "ANDROID",
-                version = "19.29.37",
-                userAgent = "com.google.android.youtube/19.29.37 (Linux; U; Android 14) gzip",
-                extraContext = mapOf("androidSdkVersion" to 34)
             )
+        )
+        val fallbackClient = InnerTubeClient(
+            name = "ANDROID",
+            version = "19.29.37",
+            userAgent = "com.google.android.youtube/19.29.37 (Linux; U; Android 14) gzip",
+            extraContext = mapOf("androidSdkVersion" to 34)
         )
 
         var lastError = "تعذر استخراج فيديو يوتيوب."
         var bestFallback: ExtractedVideo? = null
 
-        for (cfg in clients) {
-            val attempt = tryInnerTubeClient(url, videoId, cfg)
-            if (attempt.isSuccess) {
-                val candidate = attempt.getOrThrow()
-                val videoCount = candidate.formats.count { !it.isAudioOnly }
-                val hasHighRes = candidate.formats.any {
-                    !it.isAudioOnly && QualityUtils.resolvedHeightFor(it) >= 1080
+        val primaryWinner: ExtractedVideo? = coroutineScope {
+            val channel = Channel<Result<ExtractedVideo>>(capacity = Channel.UNLIMITED)
+            val jobs = primaryClients.map { cfg ->
+                launch {
+                    val result = tryInnerTubeClient(url, videoId, cfg)
+                    channel.trySend(result)
                 }
-                if (hasHighRes && videoCount >= 2) {
-                    return Result.success(candidate)
-                }
-                if (bestFallback == null ||
-                    candidate.formats.count { !it.isAudioOnly } > bestFallback.formats.count { !it.isAudioOnly }
-                ) {
-                    bestFallback = candidate
-                }
-            } else {
-                lastError = attempt.exceptionOrNull()?.message ?: lastError
             }
+
+            var winner: ExtractedVideo? = null
+            repeat(primaryClients.size) {
+                val attempt = channel.receive()
+                if (attempt.isSuccess) {
+                    val candidate = attempt.getOrThrow()
+                    if (isStrongCandidate(candidate)) {
+                        winner = candidate
+                        jobs.forEach { it.cancel() }
+                        channel.close()
+                        return@coroutineScope winner
+                    }
+                    val currentBest = bestFallback
+                    if (currentBest == null ||
+                        candidate.formats.count { !it.isAudioOnly } > currentBest.formats.count { !it.isAudioOnly }
+                    ) {
+                        bestFallback = candidate
+                    }
+                } else {
+                    lastError = attempt.exceptionOrNull()?.message ?: lastError
+                }
+            }
+            channel.close()
+            winner
+        }
+
+        if (primaryWinner != null) {
+            return Result.success(primaryWinner)
+        }
+
+        // Only query the slower ANDROID fallback when neither primary client returned a strong 1080p+ result
+        val fallbackAttempt = tryInnerTubeClient(url, videoId, fallbackClient)
+        if (fallbackAttempt.isSuccess) {
+            val candidate = fallbackAttempt.getOrThrow()
+            if (isStrongCandidate(candidate)) {
+                return Result.success(candidate)
+            }
+            if (bestFallback == null ||
+                candidate.formats.count { !it.isAudioOnly } > bestFallback!!.formats.count { !it.isAudioOnly }
+            ) {
+                bestFallback = candidate
+            }
+        } else {
+            lastError = fallbackAttempt.exceptionOrNull()?.message ?: lastError
         }
 
         return bestFallback?.let { Result.success(it) }
             ?: Result.failure(IllegalStateException(lastError))
     }
 
-    private fun tryInnerTubeClient(
+    private fun isStrongCandidate(video: ExtractedVideo): Boolean {
+        val videoCount = video.formats.count { !it.isAudioOnly }
+        val hasHighRes = video.formats.any {
+            !it.isAudioOnly && QualityUtils.resolvedHeightFor(it) >= 1080
+        }
+        return hasHighRes && videoCount >= 2
+    }
+
+    private suspend fun tryInnerTubeClient(
         sourceUrl: String,
         videoId: String,
         cfg: InnerTubeClient
@@ -95,7 +147,7 @@ class YouTubeExtractor(private val client: OkHttpClient) {
                 .header("Origin", "https://www.youtube.com")
                 .build()
 
-            client.newCall(request).execute().use { response ->
+            executeCancellable(request).use { response ->
                 if (!response.isSuccessful) {
                     return Result.failure(IllegalStateException("يوتيوب أرجع خطأ (${response.code})"))
                 }
@@ -323,10 +375,31 @@ class YouTubeExtractor(private val client: OkHttpClient) {
                     )
                 )
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Result.failure(IllegalStateException("تعذر الاتصال بيوتيوب: ${e.localizedMessage ?: "خطأ غير معروف"}"))
         }
     }
+
+    private suspend fun executeCancellable(request: Request): Response =
+        suspendCancellableCoroutine { cont ->
+            val call = client.newCall(request)
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) cont.resumeWithException(e)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    if (cont.isActive) {
+                        cont.resume(response)
+                    } else {
+                        response.close()
+                    }
+                }
+            })
+        }
 
     private fun parseVideoExtension(mime: String): String? {
         return when {

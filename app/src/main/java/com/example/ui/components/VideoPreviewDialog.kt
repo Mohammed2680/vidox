@@ -294,12 +294,12 @@ fun VideoPreviewDialog(
                         .fillMaxWidth()
                         .then(if (isFullscreen || isInPipMode) Modifier.fillMaxSize() else columnScrollModifier)
                         .padding(
-                            horizontal = if (isInPipMode) 0.dp else 12.dp,
-                            vertical = if (isInPipMode) 0.dp else 10.dp
+                            horizontal = if (isInPipMode || isFullscreen) 0.dp else 12.dp,
+                            vertical = if (isInPipMode || isFullscreen) 0.dp else 10.dp
                         ),
-                    verticalArrangement = Arrangement.spacedBy(if (isSplitCompactLayout) 6.dp else 8.dp)
+                    verticalArrangement = Arrangement.spacedBy(if (isFullscreen || isInPipMode) 0.dp else if (isSplitCompactLayout) 6.dp else 8.dp)
                 ) {
-                    if (!isInPipMode) {
+                    if (!isInPipMode && (!isFullscreen || mediaType == MediaType.IMAGE)) {
                         val headerIconTint = if (isFullscreen) Color.White else MaterialTheme.colorScheme.onSurface
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -432,6 +432,8 @@ fun VideoPreviewDialog(
                                 )
                             }
                         } else {
+                            val canShareOrExternal = target is PreviewMediaTarget.LocalRecord && !target.record.isPrivate
+                            val canUsePip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && activity != null
                             Media3InteractivePlayer(
                                 mediaUri = mediaUri,
                                 title = title,
@@ -443,6 +445,46 @@ fun VideoPreviewDialog(
                                 isSplitCompactLayout = isSplitCompactLayout,
                                 maxCompactVideoHeight = metrics.maxVideoHeight,
                                 backgroundAudioEnabled = backgroundAudioEnabled,
+                                isLandscape = isLandscape,
+                                canUsePip = canUsePip,
+                                canShareOrExternal = canShareOrExternal,
+                                onExitFullscreen = {
+                                    isFullscreen = false
+                                    if (isLandscape) {
+                                        isLandscape = false
+                                        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                                    }
+                                },
+                                onMinimizeAction = {
+                                    if (canUsePip) {
+                                        enterPipSafely(requireNotNull(activity))
+                                    } else {
+                                        isFullscreen = false
+                                        if (isLandscape) {
+                                            isLandscape = false
+                                            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                                        }
+                                    }
+                                },
+                                onToggleRotate = {
+                                    isLandscape = !isLandscape
+                                    activity?.requestedOrientation = if (isLandscape) {
+                                        ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                                    } else {
+                                        ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                                    }
+                                },
+                                onShare = if (canShareOrExternal) {
+                                    { shareDownloadedMedia(context, target.record) }
+                                } else {
+                                    null
+                                },
+                                onOpenExternal = if (canShareOrExternal) {
+                                    { openInExternalPlayer(context, target.record) }
+                                } else {
+                                    null
+                                },
+                                onClosePlayer = onDismiss,
                                 onSavePosition = { posMs ->
                                     if (recordId != null) {
                                         onSavePlaybackPosition(recordId, posMs)
@@ -589,6 +631,15 @@ private fun Media3InteractivePlayer(
     isSplitCompactLayout: Boolean,
     maxCompactVideoHeight: Dp,
     backgroundAudioEnabled: Boolean,
+    isLandscape: Boolean,
+    canUsePip: Boolean,
+    canShareOrExternal: Boolean,
+    onExitFullscreen: () -> Unit,
+    onMinimizeAction: () -> Unit,
+    onToggleRotate: () -> Unit,
+    onShare: (() -> Unit)?,
+    onOpenExternal: (() -> Unit)?,
+    onClosePlayer: () -> Unit,
     onSavePosition: (Long) -> Unit,
     onHandOffToBackground: (Long, Float) -> Unit,
     hasPrevious: Boolean = false,
@@ -612,6 +663,8 @@ private fun Media3InteractivePlayer(
     var playbackSpeed by remember(mediaUri) { mutableFloatStateOf(1.0f) }
     var volumeLevel by remember { mutableFloatStateOf(1.0f) }
     var lastNonZeroVolume by remember { mutableFloatStateOf(1.0f) }
+    var repeatOneEnabled by remember(mediaUri) { mutableStateOf(false) }
+    var isControlsLocked by remember(isFullscreen) { mutableStateOf(false) }
     var showSpeedPicker by remember { mutableStateOf(false) }
     var videoAspectRatio by remember(mediaUri) { mutableFloatStateOf(16f / 9f) }
     var fullscreenControlsVisible by remember(isFullscreen) { mutableStateOf(true) }
@@ -1299,7 +1352,113 @@ private fun Media3InteractivePlayer(
         }
     }
 
-    if (isSplitCompactLayout && !isFullscreen && !isInPipMode) {
+    if (isFullscreen && !isInPipMode) {
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .background(Color.Black)
+        ) {
+            videoSurfaceSlot(Modifier.fillMaxSize())
+            ExpandedVideoPlayerOverlay(
+                title = title,
+                isPlaying = isPlaying,
+                isEnded = isEnded,
+                isControlsVisible = fullscreenControlsVisible,
+                isControlsLocked = isControlsLocked,
+                isRepeatOne = repeatOneEnabled,
+                effectivePositionMs = effectivePos,
+                effectiveDurationMs = effectiveDur,
+                currentTimeText = currentTimeText,
+                totalTimeText = totalTimeText,
+                playbackSpeed = playbackSpeed,
+                volumeLevel = volumeLevel,
+                backgroundAudioEnabled = backgroundAudioEnabled,
+                canShareOrExternal = canShareOrExternal,
+                isLandscape = isLandscape,
+                hasPrevious = hasPrevious,
+                hasNext = hasNext,
+                canUsePip = canUsePip,
+                onBackToCompact = onExitFullscreen,
+                onExitFullscreen = onExitFullscreen,
+                onMinimizeAction = onMinimizeAction,
+                onToggleLock = {
+                    isControlsLocked = !isControlsLocked
+                    fullscreenControlsVisible = true
+                },
+                onTogglePlayPause = {
+                    exoPlayer?.let { p ->
+                        if (isEnded || p.playbackState == Player.STATE_ENDED) {
+                            p.seekTo(0L)
+                            positionMs = 0L
+                            isEnded = false
+                            p.play()
+                        } else if (p.isPlaying) {
+                            p.pause()
+                        } else {
+                            p.play()
+                        }
+                    }
+                },
+                onRewind10 = {
+                    val base = if (isUserSeeking) seekPreviewMs else positionMs
+                    val target = computeSafePlaybackTiming(base - 10_000L, effectiveDur).positionMs
+                    positionMs = target
+                    isEnded = false
+                    exoPlayer?.seekTo(target)
+                },
+                onForward10 = {
+                    val base = if (isUserSeeking) seekPreviewMs else positionMs
+                    val rawTarget = base + 10_000L
+                    val target = if (effectiveDur > 0L) rawTarget.coerceIn(0L, effectiveDur) else rawTarget.coerceAtLeast(0L)
+                    positionMs = target
+                    exoPlayer?.seekTo(target)
+                },
+                onSeekPreview = { newPos ->
+                    isUserSeeking = true
+                    seekPreviewMs = newPos
+                },
+                onSeekCommit = {
+                    if (effectiveDur > 0L) {
+                        val targetSeek = seekPreviewMs.coerceIn(0L, effectiveDur)
+                        positionMs = targetSeek
+                        isEnded = false
+                        exoPlayer?.seekTo(targetSeek)
+                    }
+                    isUserSeeking = false
+                },
+                onSpeedSelected = { speed ->
+                    playbackSpeed = speed
+                    exoPlayer?.setPlaybackSpeed(speed)
+                },
+                onVolumeChange = { vol ->
+                    val clamped = vol.coerceIn(0f, 1f)
+                    volumeLevel = clamped
+                    if (clamped > 0f) lastNonZeroVolume = clamped
+                    exoPlayer?.volume = clamped
+                },
+                onToggleMute = {
+                    if (volumeLevel > 0f) {
+                        lastNonZeroVolume = volumeLevel
+                        volumeLevel = 0f
+                    } else {
+                        volumeLevel = lastNonZeroVolume.coerceIn(0.2f, 1.0f)
+                    }
+                    exoPlayer?.volume = volumeLevel
+                },
+                onToggleRepeatOne = {
+                    repeatOneEnabled = !repeatOneEnabled
+                    exoPlayer?.repeatMode = if (repeatOneEnabled) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+                },
+                onToggleRotate = onToggleRotate,
+                onPrevious = onPrevious,
+                onNext = onNext,
+                onHandOffToBackground = { onHandOffToBackground(effectivePos, playbackSpeed) },
+                onShare = onShare,
+                onOpenExternal = onOpenExternal,
+                onClosePlayer = onClosePlayer
+            )
+        }
+    } else if (isSplitCompactLayout && !isInPipMode) {
         Row(
             modifier = modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1314,7 +1473,7 @@ private fun Media3InteractivePlayer(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             videoSurfaceSlot(
-                if (isFullscreen) {
+                if (isInPipMode) {
                     Modifier
                         .fillMaxWidth()
                         .weight(1f)

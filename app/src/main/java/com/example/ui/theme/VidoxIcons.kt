@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.CheckBox
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloseFullscreen
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ContentPaste
@@ -32,6 +33,8 @@ import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.FastForward
+import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Folder
@@ -52,6 +55,7 @@ import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.OpenInBrowser
 import androidx.compose.material.icons.rounded.Palette
@@ -60,6 +64,8 @@ import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.RepeatOne
 import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.RestoreFromTrash
 import androidx.compose.material.icons.rounded.Schedule
@@ -139,6 +145,10 @@ object VidoxIcons {
     val SkipNext: ImageVector = Icons.Rounded.SkipNext
     val Forward10: ImageVector = Icons.Rounded.Forward10
     val Replay10: ImageVector = Icons.Rounded.Replay10
+    val FastForward: ImageVector = Icons.Rounded.FastForward
+    val FastRewind: ImageVector = Icons.Rounded.FastRewind
+    val Repeat: ImageVector = Icons.Rounded.Repeat
+    val RepeatOne: ImageVector = Icons.Rounded.RepeatOne
     val StatusSaver: ImageVector = Icons.Rounded.Timelapse
     val Speed: ImageVector = Icons.Rounded.Speed
     val VolumeUp: ImageVector = Icons.AutoMirrored.Rounded.VolumeUp
@@ -146,6 +156,8 @@ object VidoxIcons {
     val VolumeOff: ImageVector = Icons.AutoMirrored.Rounded.VolumeOff
     val Fullscreen: ImageVector = Icons.Rounded.Fullscreen
     val FullscreenExit: ImageVector = Icons.Rounded.FullscreenExit
+    val CloseFullscreen: ImageVector = Icons.Rounded.CloseFullscreen
+    val MoreVert: ImageVector = Icons.Rounded.MoreVert
     val Pip: ImageVector = Icons.Rounded.PictureInPictureAlt
     val ScreenRotation: ImageVector = Icons.Rounded.ScreenRotation
     val Headphones: ImageVector = Icons.Rounded.Headphones

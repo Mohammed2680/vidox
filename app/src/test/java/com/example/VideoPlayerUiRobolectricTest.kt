@@ -345,4 +345,112 @@ class VideoPlayerUiRobolectricTest {
         val restoredHeight = restoredBounds.bottom - restoredBounds.top
         assertEquals(compactHeight.value, restoredHeight.value, 2f)
     }
+
+    @Test
+    fun videoPreviewDialog_expandedModeMatchesReferenceLayoutAndPreservesState() {
+        val record = DownloadRecordEntity(
+            id = 5L,
+            sourceUrl = "https://youtube.com/watch?v=clip5",
+            downloadUrl = "https://cdn.example.com/clip5.mp4",
+            platformName = SocialPlatform.YOUTUBE.name,
+            title = "Mountain Village Tour",
+            author = "VIDOX",
+            qualityBadge = "1080p",
+            extension = "mp4",
+            mediaType = MediaType.VIDEO.name,
+            isAudioOnly = false,
+            status = DownloadStatus.COMPLETED.name,
+            fileUri = "content://media/external/video/media/5",
+            durationSeconds = 51
+        )
+
+        composeTestRule.setContent {
+            SafiTheme(themeMode = AppThemeMode.DARK, language = AppLanguage.ENGLISH) {
+                VideoPreviewDialog(
+                    target = PreviewMediaTarget.LocalRecord(record),
+                    backgroundAudioEnabled = true,
+                    hasPrevious = true,
+                    hasNext = true,
+                    onPrevious = {},
+                    onNext = {},
+                    onDismiss = {}
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // Enter expanded fullscreen mode
+        composeTestRule.onNodeWithTag("player_fullscreen_button").performClick()
+        composeTestRule.waitForIdle()
+
+        // Top bar with back, title, options menu
+        composeTestRule.onNodeWithTag("expanded_player_top_bar").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("player_back_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("expanded_player_title").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Mountain Village Tour").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("player_options_menu_button").assertIsDisplayed()
+
+        // Floating controls over video
+        composeTestRule.onNodeWithTag("player_lock_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("player_fullscreen_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("player_time_display").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("player_timeline_slider").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("player_total_time_display").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("player_mute_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("player_rewind_button").assertIsDisplayed()
+        composeTestRule.onNodeWithText("1X").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("player_forward_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("player_repeat_button").assertIsDisplayed()
+
+        // Black bottom control bar
+        composeTestRule.onNodeWithTag("expanded_player_bottom_bar").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("player_minimize_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("player_previous_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("player_play_pause_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("player_next_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("player_rotate_button").assertIsDisplayed()
+
+        // Change speed to 1.5X and enable repeat
+        composeTestRule.onNodeWithTag("player_speed_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("player_speed_option_1.5x").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("1.5X").assertIsDisplayed()
+
+        composeTestRule.onNodeWithContentDescription("Repeat video").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("player_repeat_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithContentDescription("Disable repeat").assertIsDisplayed()
+
+        // Lock controls hides top and bottom bars, shows unlock button
+        composeTestRule.onNodeWithTag("player_lock_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("expanded_player_top_bar").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("expanded_player_bottom_bar").assertDoesNotExist()
+        composeTestRule.onNodeWithContentDescription("Unlock controls").assertIsDisplayed()
+
+        // Unlock restores chrome
+        composeTestRule.onNodeWithTag("player_lock_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("expanded_player_top_bar").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("expanded_player_bottom_bar").assertIsDisplayed()
+
+        // Options menu exposes background audio, external player, share, and close; tapping Mute closes menu cleanly
+        composeTestRule.onNodeWithTag("player_options_menu_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Background Playback").assertIsDisplayed()
+        composeTestRule.onNodeWithText("External Player").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Share").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Close player").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Mute audio").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithContentDescription("Audio muted").assertIsDisplayed()
+
+        // Back button exits fullscreen to compact popup and preserves 1.5x speed and muted state
+        composeTestRule.onNodeWithTag("player_back_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("expanded_player_top_bar").assertDoesNotExist()
+        composeTestRule.onNodeWithText("1.5x").assertIsDisplayed()
+        composeTestRule.onNodeWithText("0%").assertIsDisplayed()
+    }
 }

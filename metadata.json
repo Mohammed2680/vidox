@@ -1,0 +1,6 @@
+{
+  "name": "VIDOX",
+  "description": "تطبيق لتحميل الفيديوهات والصوتيات من جميع منصات التواصل الاجتماعي بدون علامة مائية",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

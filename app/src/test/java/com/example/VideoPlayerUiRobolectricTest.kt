@@ -1,0 +1,257 @@
+package com.example
+
+import android.content.Context
+import android.content.Intent
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.media3.common.C
+import androidx.test.core.app.ApplicationProvider
+import com.example.data.local.AppLanguage
+import com.example.data.local.AppThemeMode
+import com.example.data.local.DownloadRecordEntity
+import com.example.data.local.DownloadStatus
+import com.example.domain.model.MediaType
+import com.example.domain.model.SocialPlatform
+import com.example.ui.PreviewMediaTarget
+import com.example.ui.components.VideoPreviewDialog
+import com.example.ui.components.buildExternalPlayerIntent
+import com.example.ui.components.buildShareMediaIntent
+import com.example.ui.components.computeSafePlaybackTiming
+import com.example.ui.components.formatPlaybackTimePair
+import com.example.ui.components.formatTimeMs
+import com.example.ui.theme.SafiTheme
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [36], qualifiers = "w411dp-h915dp-xxhdpi")
+class VideoPlayerUiRobolectricTest {
+
+    @get:Rule
+    val composeTestRule = createComposeRule()
+
+    @Test
+    fun safePlaybackTiming_clampsPositionSoItNeverExceedsDuration() {
+        // Regression test for reported "07:20 / 00:41" bug
+        val overflow = computeSafePlaybackTiming(
+            rawPositionMs = 440_000L, // 07:20
+            rawDurationMs = 41_000L   // 00:41
+        )
+        assertEquals(41_000L, overflow.positionMs)
+        assertEquals(41_000L, overflow.durationMs)
+        assertEquals(1f, overflow.progressFraction, 0.0001f)
+        assertEquals("00:41 / 00:41", formatPlaybackTimePair(440_000L, 41_000L))
+
+        // Unset / negative values degrade safely to 00:00
+        assertEquals("00:00 / 00:00", formatPlaybackTimePair(C.TIME_UNSET, C.TIME_UNSET))
+        assertEquals("00:00 / 00:41", formatPlaybackTimePair(-5_000L, 41_000L))
+        assertEquals("00:00 / 00:00", formatPlaybackTimePair(440_000L, 0L))
+
+        // Hour-long formatting
+        assertEquals("1:02:05", formatTimeMs(3_725_000L))
+        assertEquals("1:02:05 / 1:10:00", formatPlaybackTimePair(3_725_000L, 4_200_000L))
+    }
+
+    @Test
+    fun shareAndExternalPlayerIntents_useProperMimeFlagsAndRespectPrivateVault() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val publicRecord = DownloadRecordEntity(
+            id = 10L,
+            sourceUrl = "https://example.com/watch?v=10",
+            downloadUrl = "https://cdn.example.com/clip.mp4",
+            platformName = SocialPlatform.YOUTUBE.name,
+            title = "Sample Clip",
+            author = "Creator",
+            qualityBadge = "1080p",
+            extension = "mp4",
+            mediaType = MediaType.VIDEO.name,
+            isAudioOnly = false,
+            status = DownloadStatus.COMPLETED.name,
+            fileUri = "content://media/external/video/media/42",
+            isPrivate = false
+        )
+
+        val shareIntent = buildShareMediaIntent(context, publicRecord)
+        assertNotNull(shareIntent)
+        assertEquals(Intent.ACTION_SEND, shareIntent!!.action)
+        assertEquals("video/mp4", shareIntent.type)
+        assertNotNull(shareIntent.clipData)
+        assertTrue((shareIntent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0)
+
+        val externalIntent = buildExternalPlayerIntent(context, publicRecord)
+        assertNotNull(externalIntent)
+        assertEquals(Intent.ACTION_VIEW, externalIntent!!.action)
+        assertEquals("video/mp4", externalIntent.type)
+        assertNotNull(externalIntent.clipData)
+        assertTrue((externalIntent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0)
+
+        val privateRecord = publicRecord.copy(isPrivate = true)
+        assertNull(buildShareMediaIntent(context, privateRecord))
+        assertNull(buildExternalPlayerIntent(context, privateRecord))
+    }
+
+    @Test
+    fun videoPreviewDialog_displaysDistinctTimelineAndVolumeControlsWithAccessibilityLabels() {
+        val record = DownloadRecordEntity(
+            id = 1L,
+            sourceUrl = "https://youtube.com/watch?v=clip1",
+            downloadUrl = "https://cdn.example.com/clip1.mp4",
+            platformName = SocialPlatform.YOUTUBE.name,
+            title = "Clean Landscape Demo",
+            author = "VIDOX",
+            qualityBadge = "1080p",
+            extension = "mp4",
+            mediaType = MediaType.VIDEO.name,
+            isAudioOnly = false,
+            status = DownloadStatus.COMPLETED.name,
+            fileUri = "content://media/external/video/media/1",
+            durationSeconds = 41,
+            lastPlaybackPositionMs = 440_000L // stale 07:20 > 00:41 must NEVER appear!
+        )
+
+        composeTestRule.setContent {
+            SafiTheme(themeMode = AppThemeMode.LIGHT, language = AppLanguage.ENGLISH) {
+                VideoPreviewDialog(
+                    target = PreviewMediaTarget.LocalRecord(record),
+                    defaultSpeed = 1.0f,
+                    backgroundAudioEnabled = true,
+                    onDismiss = {}
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // Never show stale overflowing timestamp
+        composeTestRule.onNodeWithText("07:20 / 00:41").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("player_time_display").assertIsDisplayed()
+
+        // Single playback timeline + clearly labeled volume control
+        composeTestRule.onNodeWithTag("player_timeline_slider").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("Playback timeline").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("player_volume_label").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Volume").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("player_volume_slider").assertIsDisplayed()
+        composeTestRule.onNodeWithText("100%").assertIsDisplayed()
+
+        // Mute toggles volume to 0% and unmute restores 100%
+        composeTestRule.onNodeWithTag("player_mute_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("0%").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("Unmute audio").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("player_mute_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("100%").assertIsDisplayed()
+
+        // Transport controls & speed picker
+        composeTestRule.onNodeWithTag("player_rewind_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("player_play_pause_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("player_forward_button").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("Rewind 10 seconds").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("Forward 10 seconds").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("player_speed_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("player_speed_option_1.5x").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("player_speed_option_1.5x").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("1.5x").assertIsDisplayed()
+
+        // Bottom action buttons
+        composeTestRule.onNodeWithTag("preview_open_external_button").assertIsDisplayed()
+        composeTestRule.onNodeWithText("External Player").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("preview_share_button").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Share").assertIsDisplayed()
+
+        // Fullscreen mode hides bottom action buttons and flips accessibility description
+        composeTestRule.onNodeWithTag("player_fullscreen_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithContentDescription("Exit fullscreen").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("preview_open_external_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("preview_share_button").assertDoesNotExist()
+    }
+
+    @Test
+    fun videoPreviewDialog_localizesArabicLabelsClearly() {
+        val record = DownloadRecordEntity(
+            id = 2L,
+            sourceUrl = "https://youtube.com/watch?v=clip2",
+            downloadUrl = "https://cdn.example.com/clip2.mp4",
+            platformName = SocialPlatform.YOUTUBE.name,
+            title = "فيديو تجريبي",
+            author = "VIDOX",
+            qualityBadge = "720p",
+            extension = "mp4",
+            mediaType = MediaType.VIDEO.name,
+            isAudioOnly = false,
+            status = DownloadStatus.COMPLETED.name,
+            fileUri = "content://media/external/video/media/2"
+        )
+
+        composeTestRule.setContent {
+            SafiTheme(themeMode = AppThemeMode.DARK, language = AppLanguage.ARABIC) {
+                VideoPreviewDialog(
+                    target = PreviewMediaTarget.LocalRecord(record),
+                    onDismiss = {}
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithText("الصوت").assertIsDisplayed()
+        composeTestRule.onNodeWithText("مشغل خارجي").assertIsDisplayed()
+        composeTestRule.onNodeWithText("مشاركة").assertIsDisplayed()
+        composeTestRule.onNodeWithContentDescription("شريط تقدم الفيديو").assertIsDisplayed()
+    }
+
+    @Test
+    fun videoPreviewDialog_defaultsTo1xSpeedAndShowsExactSpeedOptions() {
+        val record = DownloadRecordEntity(
+            id = 3L,
+            sourceUrl = "https://youtube.com/watch?v=clip3",
+            downloadUrl = "https://cdn.example.com/clip3.mp4",
+            platformName = SocialPlatform.YOUTUBE.name,
+            title = "Speed Test Video",
+            author = "VIDOX",
+            qualityBadge = "1080p",
+            extension = "mp4",
+            mediaType = MediaType.VIDEO.name,
+            isAudioOnly = false,
+            status = DownloadStatus.COMPLETED.name,
+            fileUri = "content://media/external/video/media/3"
+        )
+
+        composeTestRule.setContent {
+            SafiTheme(themeMode = AppThemeMode.LIGHT, language = AppLanguage.ENGLISH) {
+                VideoPreviewDialog(
+                    target = PreviewMediaTarget.LocalRecord(record),
+                    defaultSpeed = 1.5f, // Must still default to 1.0x for new video
+                    backgroundAudioEnabled = true,
+                    onDismiss = {}
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithText("1.0x").assertIsDisplayed()
+        composeTestRule.onNodeWithText("1.5x").assertDoesNotExist()
+
+        composeTestRule.onNodeWithTag("player_speed_button").performClick()
+        composeTestRule.waitForIdle()
+
+        listOf("0.75x", "1.0x", "1.25x", "1.5x", "2.0x").forEach { speed ->
+            composeTestRule.onNodeWithTag("player_speed_option_$speed").assertIsDisplayed()
+        }
+        composeTestRule.onNodeWithTag("player_speed_option_0.5x").assertDoesNotExist()
+    }
+}

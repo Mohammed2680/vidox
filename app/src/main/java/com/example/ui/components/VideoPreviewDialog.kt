@@ -1,0 +1,1261 @@
+package com.example.ui.components
+
+import android.app.Activity
+import android.app.PictureInPictureParams
+import android.content.ComponentName
+import android.content.Context
+import android.content.pm.ActivityInfo
+import android.net.Uri
+import android.os.Build
+import android.util.Rational
+import android.widget.Toast
+import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.Timeline
+import androidx.media3.common.VideoSize
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import coil.compose.AsyncImage
+import com.example.domain.model.MediaType
+import com.example.player.SafiPlaybackService
+import com.example.ui.PreviewMediaTarget
+import com.example.ui.i18n.LocalAppStrings
+import com.example.ui.theme.JetBrainsMonoFontFamily
+import com.example.ui.theme.VidoxIcons
+import com.example.ui.theme.VidoxTokens
+import kotlinx.coroutines.delay
+import kotlin.math.roundToInt
+
+private val SPEED_OPTIONS = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+
+@Composable
+fun VideoPreviewDialog(
+    target: PreviewMediaTarget,
+    defaultSpeed: Float = 1.0f,
+    isInPipMode: Boolean = false,
+    backgroundAudioEnabled: Boolean = true,
+    onSavePlaybackPosition: (recordId: Long, positionMs: Long) -> Unit = { _, _ -> },
+    onPipActiveChanged: (Boolean) -> Unit = {},
+    hasPrevious: Boolean = false,
+    hasNext: Boolean = false,
+    onPrevious: (() -> Unit)? = null,
+    onNext: (() -> Unit)? = null,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val activity = context as? Activity
+    val strings = LocalAppStrings.current
+
+    val title = when (target) {
+        is PreviewMediaTarget.LocalRecord -> target.record.title
+        is PreviewMediaTarget.ExtractedStream -> target.title
+    }
+    val platform = when (target) {
+        is PreviewMediaTarget.LocalRecord -> target.record.platform
+        is PreviewMediaTarget.ExtractedStream -> target.platform
+    }
+    val mediaType = when (target) {
+        is PreviewMediaTarget.LocalRecord -> target.record.resolvedMediaType
+        is PreviewMediaTarget.ExtractedStream -> target.mediaType
+    }
+    val initialPositionMs = when (target) {
+        is PreviewMediaTarget.LocalRecord -> target.record.lastPlaybackPositionMs.coerceAtLeast(0L)
+        is PreviewMediaTarget.ExtractedStream -> 0L
+    }
+    val recordId = (target as? PreviewMediaTarget.LocalRecord)?.record?.id
+    val mediaUri = remember(target) {
+        when (target) {
+            is PreviewMediaTarget.LocalRecord -> target.record.fileUri?.let(Uri::parse)
+            is PreviewMediaTarget.ExtractedStream -> Uri.parse(target.streamUrl)
+        }
+    }
+
+    var isFullscreen by remember { mutableStateOf(false) }
+    var isLandscape by remember { mutableStateOf(false) }
+
+    DisposableEffect(Unit) {
+        onPipActiveChanged(mediaType == MediaType.VIDEO)
+        onDispose {
+            onPipActiveChanged(false)
+            if (isLandscape) {
+                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = !isFullscreen && !isInPipMode
+        )
+    ) {
+        // Hide system bars cleanly while in fullscreen mode, restore when exiting
+        val dialogView = LocalView.current
+        DisposableEffect(isFullscreen, isInPipMode) {
+            val window = (dialogView.parent as? DialogWindowProvider)?.window ?: activity?.window
+            if (window != null) {
+                val controller = WindowCompat.getInsetsController(window, dialogView)
+                if (isFullscreen && !isInPipMode) {
+                    controller.systemBarsBehavior =
+                        WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    controller.hide(WindowInsetsCompat.Type.systemBars())
+                } else {
+                    controller.show(WindowInsetsCompat.Type.systemBars())
+                }
+            }
+            onDispose {
+                val w = (dialogView.parent as? DialogWindowProvider)?.window ?: activity?.window
+                if (w != null && isFullscreen) {
+                    WindowCompat.getInsetsController(w, dialogView)
+                        .show(WindowInsetsCompat.Type.systemBars())
+                }
+            }
+        }
+
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(
+                    if (isFullscreen || isInPipMode) {
+                        Modifier.background(Color.Black)
+                    } else {
+                        Modifier.padding(horizontal = 12.dp, vertical = 12.dp)
+                    }
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            val isWideScreen = maxWidth > maxHeight
+            val useCompactDialogLayout = !isFullscreen && !isInPipMode && isWideScreen
+
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(
+                        when {
+                            isFullscreen || isInPipMode -> Modifier.fillMaxSize()
+                            useCompactDialogLayout -> Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = maxHeight)
+                            else -> Modifier.fillMaxWidth()
+                        }
+                    )
+                    .testTag("in_app_video_player_dialog"),
+                shape = RoundedCornerShape(if (isFullscreen || isInPipMode) 0.dp else VidoxTokens.RadiusDialog),
+                color = if (isFullscreen || isInPipMode) Color.Black else MaterialTheme.colorScheme.surfaceContainerLowest,
+                border = if (isFullscreen || isInPipMode) null else BorderStroke(
+                    VidoxTokens.HairlineBorder,
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+                ),
+                tonalElevation = 4.dp
+            ) {
+                val columnScrollModifier = if (!isFullscreen && !isInPipMode && !useCompactDialogLayout) {
+                    Modifier.verticalScroll(rememberScrollState())
+                } else {
+                    Modifier
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(if (isFullscreen || isInPipMode) Modifier.fillMaxSize() else columnScrollModifier)
+                        .padding(
+                            if (isInPipMode) 0.dp else if (isFullscreen) 12.dp else 16.dp
+                        ),
+                    verticalArrangement = Arrangement.spacedBy(if (useCompactDialogLayout) 8.dp else 12.dp)
+                ) {
+                    if (!isInPipMode) {
+                        val headerIconTint = if (isFullscreen) Color.White else MaterialTheme.colorScheme.onSurface
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                PlatformBadge(platform = platform)
+                                if (isFullscreen) {
+                                    Text(
+                                        text = title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                if (mediaType == MediaType.VIDEO) {
+                                    IconButton(
+                                        onClick = {
+                                            isLandscape = !isLandscape
+                                            activity?.requestedOrientation = if (isLandscape) {
+                                                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                                            } else {
+                                                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                                            }
+                                        },
+                                        modifier = Modifier.testTag("player_rotate_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = VidoxIcons.ScreenRotation,
+                                            contentDescription = if (strings.isArabic) {
+                                                if (isLandscape) "العودة للوضع الرأسي" else "تدوير للوضع الأفقي"
+                                            } else {
+                                                if (isLandscape) "Exit landscape orientation" else "Rotate to landscape"
+                                            },
+                                            tint = headerIconTint,
+                                            modifier = Modifier.size(VidoxTokens.IconLg)
+                                        )
+                                    }
+
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && activity != null) {
+                                        IconButton(
+                                            onClick = { enterPipSafely(activity) },
+                                            modifier = Modifier.testTag("player_pip_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = VidoxIcons.Pip,
+                                                contentDescription = if (strings.isArabic) "صورة داخل صورة" else "Picture-in-Picture",
+                                                tint = headerIconTint,
+                                                modifier = Modifier.size(VidoxTokens.IconLg)
+                                            )
+                                        }
+                                    }
+
+                                    IconButton(
+                                        onClick = {
+                                            isFullscreen = !isFullscreen
+                                            if (!isFullscreen && isLandscape) {
+                                                isLandscape = false
+                                                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                                            }
+                                        },
+                                        modifier = Modifier.testTag("player_fullscreen_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isFullscreen) VidoxIcons.FullscreenExit else VidoxIcons.Fullscreen,
+                                            contentDescription = if (strings.isArabic) {
+                                                if (isFullscreen) "إنهاء ملء الشاشة" else "ملء الشاشة"
+                                            } else {
+                                                if (isFullscreen) "Exit fullscreen" else "Enter fullscreen"
+                                            },
+                                            tint = headerIconTint,
+                                            modifier = Modifier.size(VidoxTokens.IconLg)
+                                        )
+                                    }
+                                }
+
+                                IconButton(
+                                    onClick = onDismiss,
+                                    modifier = Modifier.testTag("close_preview_button")
+                                ) {
+                                    Icon(
+                                        imageVector = VidoxIcons.Close,
+                                        contentDescription = if (strings.isArabic) "إغلاق" else "Close",
+                                        tint = headerIconTint,
+                                        modifier = Modifier.size(VidoxTokens.IconLg)
+                                    )
+                                }
+                            }
+                        }
+
+                        if (!isFullscreen && !useCompactDialogLayout) {
+                            Text(
+                                text = title,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    if (mediaUri != null) {
+                        if (mediaType == MediaType.IMAGE) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(4f / 5f)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(Color.Black),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                AsyncImage(
+                                    model = mediaUri,
+                                    contentDescription = title,
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentScale = ContentScale.Fit
+                                )
+                            }
+                        } else {
+                            Media3InteractivePlayer(
+                                mediaUri = mediaUri,
+                                title = title,
+                                isAudioOnly = mediaType == MediaType.AUDIO,
+                                initialPositionMs = initialPositionMs,
+                                defaultSpeed = defaultSpeed,
+                                isFullscreen = isFullscreen || isInPipMode,
+                                isInPipMode = isInPipMode,
+                                isWideContainer = useCompactDialogLayout,
+                                backgroundAudioEnabled = backgroundAudioEnabled,
+                                onSavePosition = { posMs ->
+                                    if (recordId != null) {
+                                        onSavePlaybackPosition(recordId, posMs)
+                                    }
+                                },
+                                onHandOffToBackground = { posMs, speed ->
+                                    handOffToBackgroundService(
+                                        context = context,
+                                        mediaUri = mediaUri,
+                                        title = title,
+                                        positionMs = posMs,
+                                        speed = speed,
+                                        toastMessage = if (strings.isArabic) "جاري التشغيل في الخلفية" else "Playing in background"
+                                    )
+                                    onDismiss()
+                                },
+                                hasPrevious = hasPrevious,
+                                hasNext = hasNext,
+                                onPrevious = onPrevious,
+                                onNext = onNext,
+                                modifier = if (isFullscreen || isInPipMode || useCompactDialogLayout) {
+                                    Modifier.weight(1f)
+                                } else {
+                                    Modifier
+                                }
+                            )
+                        }
+                    }
+
+                    if (!isFullscreen && !isInPipMode) {
+                        if (target is PreviewMediaTarget.LocalRecord && target.record.isPrivate) {
+                            OutlinedButton(
+                                onClick = onDismiss,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("private_preview_notice_button")
+                            ) {
+                                Text(
+                                    if (strings.isArabic) {
+                                        "محمي داخل المجلد الخاص • تشغيل داخل VIDOX فقط"
+                                    } else {
+                                        "Protected in Secure Folder • In-app playback only"
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        } else if (target is PreviewMediaTarget.LocalRecord) {
+                            val externalLabel = if (strings.isArabic) "مشغل خارجي" else "External Player"
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { openInExternalPlayer(context, target.record) },
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
+                                    contentPadding = PaddingValues(horizontal = 12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .semantics { contentDescription = externalLabel }
+                                        .testTag("preview_open_external_button")
+                                ) {
+                                    Icon(
+                                        imageVector = VidoxIcons.OpenExternal,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(VidoxTokens.IconSm)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = externalLabel,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+
+                                Button(
+                                    onClick = { shareDownloadedMedia(context, target.record) },
+                                    shape = RoundedCornerShape(VidoxTokens.RadiusControl),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.primary,
+                                        contentColor = MaterialTheme.colorScheme.onPrimary
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .semantics { contentDescription = strings.share }
+                                        .testTag("preview_share_button")
+                                ) {
+                                    Icon(
+                                        imageVector = VidoxIcons.Share,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(VidoxTokens.IconSm)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = strings.share,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        } else {
+                            Button(
+                                onClick = onDismiss,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("close_stream_preview_button")
+                            ) {
+                                Text(
+                                    text = if (strings.isArabic) "العودة لخيارات التحميل" else "Back to options",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(UnstableApi::class)
+@kotlin.OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun Media3InteractivePlayer(
+    mediaUri: Uri,
+    title: String,
+    isAudioOnly: Boolean,
+    initialPositionMs: Long,
+    defaultSpeed: Float,
+    isFullscreen: Boolean,
+    isInPipMode: Boolean,
+    isWideContainer: Boolean,
+    backgroundAudioEnabled: Boolean,
+    onSavePosition: (Long) -> Unit,
+    onHandOffToBackground: (Long, Float) -> Unit,
+    hasPrevious: Boolean = false,
+    hasNext: Boolean = false,
+    onPrevious: (() -> Unit)? = null,
+    onNext: (() -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val strings = LocalAppStrings.current
+
+    var isPlaying by remember { mutableStateOf(true) }
+    var isBuffering by remember { mutableStateOf(true) }
+    var isEnded by remember { mutableStateOf(false) }
+    var hasError by remember { mutableStateOf(false) }
+    var durationMs by remember { mutableLongStateOf(0L) }
+    var positionMs by remember { mutableLongStateOf(0L) }
+    var hasValidatedInitialSeek by remember(mediaUri) { mutableStateOf(initialPositionMs <= 0L) }
+    var isUserSeeking by remember { mutableStateOf(false) }
+    var seekPreviewMs by remember { mutableLongStateOf(0L) }
+    var playbackSpeed by remember(mediaUri) { mutableFloatStateOf(1.0f) }
+    var volumeLevel by remember { mutableFloatStateOf(1.0f) }
+    var lastNonZeroVolume by remember { mutableFloatStateOf(1.0f) }
+    var showSpeedPicker by remember { mutableStateOf(false) }
+    var videoAspectRatio by remember(mediaUri) { mutableFloatStateOf(16f / 9f) }
+    var fullscreenControlsVisible by remember(isFullscreen) { mutableStateOf(true) }
+
+    val exoPlayer = remember(mediaUri) {
+        try {
+            ExoPlayer.Builder(context).build().apply {
+                val item = MediaItem.Builder()
+                    .setUri(mediaUri)
+                    .setMediaMetadata(MediaMetadata.Builder().setTitle(title).build())
+                    .build()
+                setMediaItem(item)
+                setPlaybackSpeed(1.0f)
+                prepare()
+                playWhenReady = true
+            }
+        } catch (_: Exception) {
+            hasError = true
+            isBuffering = false
+            null
+        }
+    }
+
+    DisposableEffect(exoPlayer) {
+        if (exoPlayer == null) {
+            onDispose {}
+        } else {
+            val listener = object : Player.Listener {
+                override fun onVideoSizeChanged(videoSize: VideoSize) {
+                    if (videoSize.width > 0 && videoSize.height > 0) {
+                        val ratio = (videoSize.width * videoSize.pixelWidthHeightRatio) / videoSize.height.toFloat()
+                        if (ratio.isFinite() && ratio > 0f) {
+                            videoAspectRatio = ratio.coerceIn(0.56f, 2.2f)
+                        }
+                    }
+                }
+
+                override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+                    val rawDur = exoPlayer.duration
+                    if (rawDur > 0L && rawDur != C.TIME_UNSET) {
+                        durationMs = rawDur
+                    }
+                }
+
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    isBuffering = playbackState == Player.STATE_BUFFERING
+                    isEnded = playbackState == Player.STATE_ENDED
+                    val rawDur = exoPlayer.duration
+                    if (rawDur > 0L && rawDur != C.TIME_UNSET) {
+                        durationMs = rawDur
+                        if (!hasValidatedInitialSeek) {
+                            hasValidatedInitialSeek = true
+                            if (initialPositionMs in 1L until (rawDur - 500L).coerceAtLeast(1L)) {
+                                exoPlayer.seekTo(initialPositionMs)
+                                positionMs = initialPositionMs
+                            } else {
+                                exoPlayer.seekTo(0L)
+                                positionMs = 0L
+                            }
+                        }
+                    }
+                    if (playbackState == Player.STATE_ENDED && durationMs > 0L) {
+                        positionMs = durationMs
+                        isPlaying = false
+                        onSavePosition(0L)
+                    } else if (playbackState == Player.STATE_READY && !isUserSeeking) {
+                        val safe = computeSafePlaybackTiming(exoPlayer.currentPosition, durationMs)
+                        positionMs = safe.positionMs
+                    }
+                }
+
+                override fun onIsPlayingChanged(playing: Boolean) {
+                    isPlaying = playing
+                }
+
+                override fun onPlayerError(error: PlaybackException) {
+                    hasError = true
+                    isBuffering = false
+                }
+            }
+            exoPlayer.addListener(listener)
+            onDispose {
+                val safe = computeSafePlaybackTiming(exoPlayer.currentPosition, durationMs)
+                if (!isEnded && safe.positionMs > 0L) {
+                    onSavePosition(safe.positionMs)
+                }
+                exoPlayer.removeListener(listener)
+                exoPlayer.release()
+            }
+        }
+    }
+
+    LaunchedEffect(exoPlayer, isPlaying, isUserSeeking) {
+        var tickCount = 0
+        while (exoPlayer != null) {
+            val rawDur = exoPlayer.duration
+            val effectiveDur = if (rawDur > 0L && rawDur != C.TIME_UNSET) {
+                rawDur
+            } else {
+                durationMs
+            }
+            if (effectiveDur > 0L && effectiveDur != durationMs) {
+                durationMs = effectiveDur
+            }
+            if (!isUserSeeking) {
+                val safe = computeSafePlaybackTiming(exoPlayer.currentPosition, effectiveDur)
+                positionMs = safe.positionMs
+                tickCount++
+                if (isPlaying && !isEnded && safe.positionMs > 1000L && tickCount % 4 == 0) {
+                    onSavePosition(safe.positionMs)
+                }
+            }
+            delay(250L)
+        }
+    }
+
+    val safeTiming = computeSafePlaybackTiming(
+        rawPositionMs = if (isUserSeeking) seekPreviewMs else positionMs,
+        rawDurationMs = durationMs
+    )
+    val effectivePos = safeTiming.positionMs
+    val effectiveDur = safeTiming.durationMs
+    val timePairText = formatPlaybackTimePair(effectivePos, effectiveDur)
+    val currentTimeText = formatTimeMs(effectivePos)
+    val totalTimeText = formatTimeMs(effectiveDur)
+    val volumePercent = (volumeLevel.coerceIn(0f, 1f) * 100f).roundToInt()
+
+    val videoContainerShape = RoundedCornerShape(if (isInPipMode || isFullscreen) 0.dp else 16.dp)
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        val videoAreaModifier = when {
+            isFullscreen || isWideContainer -> Modifier
+                .fillMaxWidth()
+                .weight(1f)
+            isAudioOnly -> Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 9f)
+            else -> Modifier
+                .fillMaxWidth()
+                .heightIn(min = 220.dp, max = 380.dp)
+                .aspectRatio(videoAspectRatio.coerceIn(0.68f, 1.85f), matchHeightConstraintsFirst = false)
+        }
+        Box(
+            modifier = videoAreaModifier
+                .clip(videoContainerShape)
+                .background(if (isAudioOnly) MaterialTheme.colorScheme.surfaceVariant else Color.Black)
+                .then(
+                    if (isFullscreen && !isInPipMode) {
+                        Modifier.clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null
+                        ) { fullscreenControlsVisible = !fullscreenControlsVisible }
+                    } else {
+                        Modifier
+                    }
+                )
+                .testTag("player_video_surface"),
+            contentAlignment = Alignment.Center
+        ) {
+            if (isAudioOnly) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = VidoxIcons.Audio,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(56.dp)
+                    )
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 20.dp)
+                    )
+                }
+            } else if (exoPlayer != null) {
+                AndroidView(
+                    factory = { ctx ->
+                        PlayerView(ctx).apply {
+                            player = exoPlayer
+                            useController = false
+                            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                            setShutterBackgroundColor(android.graphics.Color.BLACK)
+                            setBackgroundColor(android.graphics.Color.BLACK)
+                            keepScreenOn = isPlaying
+                        }
+                    },
+                    update = { view ->
+                        view.player = exoPlayer
+                        view.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        view.keepScreenOn = isPlaying
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+
+            if (isBuffering && !hasError) {
+                CircularProgressIndicator(
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(36.dp)
+                )
+            }
+
+            if (hasError) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(16.dp)
+                ) {
+                    Icon(
+                        imageVector = VidoxIcons.Error,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(36.dp)
+                    )
+                    Text(
+                        text = if (strings.isArabic) "تعذر تشغيل المعاينة المباشرة" else "Unable to play media preview",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (isAudioOnly) MaterialTheme.colorScheme.onSurface else Color.White
+                    )
+                }
+            }
+        }
+
+        if (!isInPipMode && (!isFullscreen || fullscreenControlsVisible)) {
+            val controlsSurfaceColor = if (isFullscreen) {
+                Color.Black.copy(alpha = 0.72f)
+            } else {
+                MaterialTheme.colorScheme.surfaceContainerLow
+            }
+            val controlsContentColor = if (isFullscreen) {
+                Color.White
+            } else {
+                MaterialTheme.colorScheme.onSurface
+            }
+            val controlsMutedColor = if (isFullscreen) {
+                Color.White.copy(alpha = 0.78f)
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            }
+
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = controlsSurfaceColor,
+                contentColor = controlsContentColor,
+                border = if (isFullscreen) null else BorderStroke(
+                    VidoxTokens.HairlineBorder,
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("player_controls_card")
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    // 1. Single Primary Green Playback Timeline (LTR so seeking never reverses in RTL)
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        val timelineDescription = if (strings.isArabic) {
+                            "شريط تقدم الفيديو"
+                        } else {
+                            "Playback timeline"
+                        }
+                        val timelineState = if (strings.isArabic) {
+                            "$currentTimeText من $totalTimeText"
+                        } else {
+                            "$currentTimeText of $totalTimeText"
+                        }
+
+                        Slider(
+                            value = if (effectiveDur > 0L) effectivePos.toFloat() else 0f,
+                            onValueChange = { newPos ->
+                                if (effectiveDur > 0L) {
+                                    isUserSeeking = true
+                                    seekPreviewMs = newPos.toLong().coerceIn(0L, effectiveDur)
+                                }
+                            },
+                            onValueChangeFinished = {
+                                if (effectiveDur > 0L) {
+                                    val targetSeek = seekPreviewMs.coerceIn(0L, effectiveDur)
+                                    positionMs = targetSeek
+                                    isEnded = false
+                                    exoPlayer?.seekTo(targetSeek)
+                                }
+                                isUserSeeking = false
+                            },
+                            enabled = effectiveDur > 0L,
+                            valueRange = 0f..(if (effectiveDur > 0L) effectiveDur.toFloat() else 1f),
+                            colors = SliderDefaults.colors(
+                                thumbColor = MaterialTheme.colorScheme.primary,
+                                activeTrackColor = MaterialTheme.colorScheme.primary,
+                                inactiveTrackColor = if (isFullscreen) {
+                                    Color.White.copy(alpha = 0.28f)
+                                } else {
+                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+                                }
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .semantics {
+                                    contentDescription = timelineDescription
+                                    stateDescription = timelineState
+                                }
+                                .testTag("player_timeline_slider")
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = timePairText,
+                                fontFamily = JetBrainsMonoFontFamily,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = controlsMutedColor,
+                                modifier = Modifier
+                                    .semantics {
+                                        contentDescription = timelineState
+                                    }
+                                    .testTag("player_time_display")
+                            )
+                            Text(
+                                text = if (isEnded) {
+                                    if (strings.isArabic) "انتهى" else "Ended"
+                                } else if (effectiveDur > 0L) {
+                                    "${(safeTiming.progressFraction * 100f).roundToInt()}%"
+                                } else {
+                                    "—"
+                                },
+                                fontFamily = JetBrainsMonoFontFamily,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = controlsMutedColor
+                            )
+                        }
+                    }
+
+                    // 2. Centered, Evenly Spaced Primary Transport Controls (Previous / -10s / Play-Pause / +10s / Next)
+                    val showPlaylistButtons = onPrevious != null || onNext != null
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(
+                            if (showPlaylistButtons) 8.dp else 20.dp,
+                            Alignment.CenterHorizontally
+                        )
+                    ) {
+                        if (showPlaylistButtons) {
+                            IconButton(
+                                onClick = { onPrevious?.invoke() },
+                                enabled = hasPrevious && onPrevious != null,
+                                modifier = Modifier.testTag("player_previous_button")
+                            ) {
+                                Icon(
+                                    imageVector = VidoxIcons.SkipPrevious,
+                                    contentDescription = if (strings.isArabic) "الفيديو السابق" else "Previous video",
+                                    tint = if (hasPrevious && onPrevious != null) {
+                                        controlsContentColor
+                                    } else {
+                                        controlsMutedColor.copy(alpha = 0.4f)
+                                    },
+                                    modifier = Modifier.size(26.dp)
+                                )
+                            }
+                        }
+
+                        IconButton(
+                            onClick = {
+                                val base = if (isUserSeeking) seekPreviewMs else positionMs
+                                val target = computeSafePlaybackTiming(base - 10_000L, effectiveDur).positionMs
+                                positionMs = target
+                                isEnded = false
+                                exoPlayer?.seekTo(target)
+                            },
+                            modifier = Modifier.testTag("player_rewind_button")
+                        ) {
+                            Icon(
+                                imageVector = VidoxIcons.Replay10,
+                                contentDescription = if (strings.isArabic) "تراجع 10 ثوانٍ" else "Rewind 10 seconds",
+                                tint = controlsContentColor,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
+
+                        FilledIconButton(
+                            onClick = {
+                                exoPlayer?.let { p ->
+                                    if (isEnded || p.playbackState == Player.STATE_ENDED) {
+                                        p.seekTo(0L)
+                                        positionMs = 0L
+                                        isEnded = false
+                                        p.play()
+                                    } else if (p.isPlaying) {
+                                        p.pause()
+                                    } else {
+                                        p.play()
+                                    }
+                                }
+                            },
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            ),
+                            modifier = Modifier
+                                .size(52.dp)
+                                .testTag("player_play_pause_button")
+                        ) {
+                            Icon(
+                                imageVector = if (isPlaying) VidoxIcons.Pause else VidoxIcons.Play,
+                                contentDescription = if (isPlaying) {
+                                    strings.pause
+                                } else {
+                                    if (strings.isArabic) "تشغيل" else "Play"
+                                },
+                                modifier = Modifier.size(28.dp)
+                            )
+                        }
+
+                        IconButton(
+                            onClick = {
+                                val base = if (isUserSeeking) seekPreviewMs else positionMs
+                                val rawTarget = base + 10_000L
+                                val target = if (effectiveDur > 0L) {
+                                    rawTarget.coerceIn(0L, effectiveDur)
+                                } else {
+                                    rawTarget.coerceAtLeast(0L)
+                                }
+                                positionMs = target
+                                exoPlayer?.seekTo(target)
+                            },
+                            modifier = Modifier.testTag("player_forward_button")
+                        ) {
+                            Icon(
+                                imageVector = VidoxIcons.Forward10,
+                                contentDescription = if (strings.isArabic) "تقديم 10 ثوانٍ" else "Forward 10 seconds",
+                                tint = controlsContentColor,
+                                modifier = Modifier.size(26.dp)
+                            )
+                        }
+
+                        if (showPlaylistButtons) {
+                            IconButton(
+                                onClick = { onNext?.invoke() },
+                                enabled = hasNext && onNext != null,
+                                modifier = Modifier.testTag("player_next_button")
+                            ) {
+                                Icon(
+                                    imageVector = VidoxIcons.SkipNext,
+                                    contentDescription = if (strings.isArabic) "الفيديو التالي" else "Next video",
+                                    tint = if (hasNext && onNext != null) {
+                                        controlsContentColor
+                                    } else {
+                                        controlsMutedColor.copy(alpha = 0.4f)
+                                    },
+                                    modifier = Modifier.size(26.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(
+                        color = if (isFullscreen) {
+                            Color.White.copy(alpha = 0.14f)
+                        } else {
+                            MaterialTheme.colorScheme.outline.copy(alpha = 0.22f)
+                        }
+                    )
+
+                    // 3. Clearly Identified Volume Control (neutral track distinct from green playback timeline)
+                    val volumeLabel = if (strings.isArabic) "الصوت" else "Volume"
+                    val volumeIcon = when {
+                        volumeLevel <= 0f -> VidoxIcons.VolumeOff
+                        volumeLevel < 0.5f -> VidoxIcons.VolumeDown
+                        else -> VidoxIcons.VolumeUp
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        IconButton(
+                            onClick = {
+                                if (volumeLevel > 0f) {
+                                    lastNonZeroVolume = volumeLevel
+                                    volumeLevel = 0f
+                                } else {
+                                    volumeLevel = lastNonZeroVolume.coerceIn(0.2f, 1.0f)
+                                }
+                                exoPlayer?.volume = volumeLevel
+                            },
+                            modifier = Modifier.testTag("player_mute_button")
+                        ) {
+                            Icon(
+                                imageVector = volumeIcon,
+                                contentDescription = if (volumeLevel <= 0f) {
+                                    if (strings.isArabic) "إلغاء كتم الصوت" else "Unmute audio"
+                                } else {
+                                    if (strings.isArabic) "كتم الصوت" else "Mute audio"
+                                },
+                                tint = controlsContentColor,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+
+                        Text(
+                            text = volumeLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = controlsMutedColor,
+                            maxLines = 1,
+                            modifier = Modifier.testTag("player_volume_label")
+                        )
+
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                            Slider(
+                                value = volumeLevel,
+                                onValueChange = { vol ->
+                                    val clamped = vol.coerceIn(0f, 1f)
+                                    volumeLevel = clamped
+                                    if (clamped > 0f) {
+                                        lastNonZeroVolume = clamped
+                                    }
+                                    exoPlayer?.volume = clamped
+                                },
+                                valueRange = 0f..1f,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = controlsMutedColor,
+                                    activeTrackColor = controlsMutedColor,
+                                    inactiveTrackColor = if (isFullscreen) {
+                                        Color.White.copy(alpha = 0.22f)
+                                    } else {
+                                        MaterialTheme.colorScheme.outline.copy(alpha = 0.30f)
+                                    }
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .semantics {
+                                        contentDescription = volumeLabel
+                                        stateDescription = "$volumePercent%"
+                                    }
+                                    .testTag("player_volume_slider")
+                            )
+                        }
+
+                        Text(
+                            text = "$volumePercent%",
+                            fontFamily = JetBrainsMonoFontFamily,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = controlsMutedColor,
+                            modifier = Modifier.testTag("player_volume_percent")
+                        )
+                    }
+
+                    // 4. Secondary Controls: Playback Speed & Optional Background Playback
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        val speedLabel = formatSpeedLabel(playbackSpeed)
+                        FilledTonalButton(
+                            onClick = { showSpeedPicker = !showSpeedPicker },
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .semantics {
+                                    contentDescription = if (strings.isArabic) {
+                                        "سرعة التشغيل، $speedLabel"
+                                    } else {
+                                        "Playback speed, $speedLabel"
+                                    }
+                                }
+                                .testTag("player_speed_button")
+                        ) {
+                            Icon(
+                                imageVector = VidoxIcons.Speed,
+                                contentDescription = null,
+                                modifier = Modifier.size(VidoxTokens.IconSm)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = speedLabel,
+                                fontFamily = JetBrainsMonoFontFamily,
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
+
+                        if (backgroundAudioEnabled) {
+                            IconButton(
+                                onClick = { onHandOffToBackground(effectivePos, playbackSpeed) },
+                                modifier = Modifier.testTag("player_background_audio_button")
+                            ) {
+                                Icon(
+                                    imageVector = VidoxIcons.Headphones,
+                                    contentDescription = if (strings.isArabic) "تشغيل في الخلفية" else "Background Playback",
+                                    tint = controlsContentColor,
+                                    modifier = Modifier.size(VidoxTokens.IconLg)
+                                )
+                            }
+                        }
+                    }
+
+                    AnimatedVisibility(
+                        visible = showSpeedPicker,
+                        enter = fadeIn(),
+                        exit = fadeOut()
+                    ) {
+                        FlowRow(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            SPEED_OPTIONS.forEach { speed ->
+                                val label = formatSpeedLabel(speed)
+                                FilterChip(
+                                    selected = playbackSpeed == speed,
+                                    onClick = {
+                                        playbackSpeed = speed
+                                        exoPlayer?.setPlaybackSpeed(speed)
+                                        showSpeedPicker = false
+                                    },
+                                    label = {
+                                        Text(
+                                            text = label,
+                                            fontFamily = JetBrainsMonoFontFamily
+                                        )
+                                    },
+                                    modifier = Modifier.testTag("player_speed_option_$label")
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun formatSpeedLabel(speed: Float): String {
+    return if (speed % 1f == 0f) {
+        "${speed.toInt()}.0x"
+    } else {
+        "${speed}x"
+    }
+}
+
+private fun enterPipSafely(activity: Activity) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        try {
+            val params = PictureInPictureParams.Builder()
+                .setAspectRatio(Rational(16, 9))
+                .build()
+            activity.enterPictureInPictureMode(params)
+        } catch (_: Exception) {
+        }
+    }
+}
+
+private fun handOffToBackgroundService(
+    context: Context,
+    mediaUri: Uri,
+    title: String,
+    positionMs: Long,
+    speed: Float,
+    toastMessage: String
+) {
+    try {
+        val token = SessionToken(context, ComponentName(context, SafiPlaybackService::class.java))
+        val future = MediaController.Builder(context, token).buildAsync()
+        future.addListener(
+            {
+                try {
+                    val controller = future.get()
+                    val item = MediaItem.Builder()
+                        .setUri(mediaUri)
+                        .setMediaMetadata(MediaMetadata.Builder().setTitle(title).build())
+                        .build()
+                    controller.setMediaItem(item, positionMs)
+                    controller.setPlaybackSpeed(speed)
+                    controller.prepare()
+                    controller.play()
+                    Toast.makeText(context, toastMessage, Toast.LENGTH_SHORT).show()
+                } catch (_: Exception) {
+                }
+            },
+            ContextCompat.getMainExecutor(context)
+        )
+    } catch (_: Exception) {
+    }
+}

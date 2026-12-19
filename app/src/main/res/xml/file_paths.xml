@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <external-path
+        name="vidox_public_downloads"
+        path="Download/VIDOX/" />
+    <external-files-path
+        name="vidox_app_downloads"
+        path="Download/" />
+    <external-files-path
+        name="safi_movies"
+        path="Movies/" />
+    <external-files-path
+        name="safi_music"
+        path="Music/" />
+    <external-files-path
+        name="safi_pictures"
+        path="Pictures/" />
+    <files-path
+        name="safi_public_files"
+        path="Download/" />
+    <cache-path
+        name="safi_cache"
+        path="." />
+</paths>

@@ -622,4 +622,191 @@ class LinkAnalysisOptimizationRobolectricTest {
             failure.exceptionOrNull()?.message
         )
     }
+
+    @Test
+    fun tiktokExtractor_fallsBackToDirectWebPage_whenTikWmReturns403() {
+        val universalHtml = """
+            <html><body>
+            <script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">
+            {
+              "__DEFAULT_SCOPE__": {
+                "webapp.video-detail": {
+                  "itemInfo": {
+                    "itemStruct": {
+                      "desc": "Direct TikTok VPN Fallback",
+                      "author": { "nickname": "Creator TT", "uniqueId": "creatortt" },
+                      "video": {
+                        "duration": 18,
+                        "width": 1080,
+                        "height": 1920,
+                        "originCover": "https://cdn.tt.test/cover.jpg",
+                        "bitrateInfo": [
+                          {
+                            "Bitrate": 2500000,
+                            "PlayAddr": {
+                              "Width": 1080,
+                              "Height": 1920,
+                              "DataSize": "5000000",
+                              "UrlList": ["https://cdn.tt.test/video_1080.mp4"]
+                            }
+                          }
+                        ]
+                      },
+                      "music": { "playUrl": "https://cdn.tt.test/audio.mp3" }
+                    }
+                  }
+                }
+              }
+            }
+            </script>
+            </body></html>
+        """.trimIndent()
+
+        val client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                when (req.url.host) {
+                    "www.tikwm.com" -> jsonResponse(chain, 403, """{"error":"forbidden"}""")
+                    "www.tiktok.com" -> htmlResponse(chain, 200, universalHtml)
+                    else -> htmlResponse(chain, 404, "")
+                }
+            }
+            .build()
+
+        val result = SocialShortLinksExtractor(client)
+            .extractTikTok("https://www.tiktok.com/@creatortt/video/7400000000000000099")
+        assertTrue(result.isSuccess)
+        val video = result.getOrThrow()
+        assertEquals("Direct TikTok VPN Fallback", video.title)
+        assertEquals("Creator TT", video.author)
+        assertTrue(video.formats.any { !it.isAudioOnly && it.downloadUrl == "https://cdn.tt.test/video_1080.mp4" })
+        assertTrue(video.formats.any { it.isAudioOnly && it.extension == "mp3" })
+    }
+
+    @Test
+    fun tiktokExtractor_fallsBackToEmbedV2_andHandlesCloudflareHtml200Challenge() {
+        val embedHtml = """
+            <html><body>
+            <script id="__FRONTITY_CONNECT_STATE__" type="application/json">
+            {
+              "source": {
+                "data": {
+                  "/embed/v2/7400000000000000100": {
+                    "videoData": {
+                      "itemInfos": {
+                        "text": "Embed Fallback Clip",
+                        "video": {
+                          "urls": ["https://cdn.tt.test/embed.mp4"],
+                          "covers": ["https://cdn.tt.test/embed_cover.jpg"],
+                          "videoMeta": { "width": 720, "height": 1280, "duration": 12 }
+                        }
+                      },
+                      "authorInfos": { "nickName": "Embed Author" },
+                      "musicInfos": { "playUrl": ["https://cdn.tt.test/embed.mp3"] }
+                    }
+                  }
+                }
+              }
+            }
+            </script>
+            </body></html>
+        """.trimIndent()
+
+        val client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                when {
+                    req.url.host == "www.tikwm.com" ->
+                        htmlResponse(chain, 200, "<html><title>Just a moment...</title></html>")
+                    req.url.host == "www.tiktok.com" && req.url.encodedPath.startsWith("/embed/v2/") ->
+                        htmlResponse(chain, 200, embedHtml)
+                    req.url.host == "www.tiktok.com" ->
+                        htmlResponse(chain, 403, "Forbidden")
+                    else -> htmlResponse(chain, 404, "")
+                }
+            }
+            .build()
+
+        val result = SocialShortLinksExtractor(client)
+            .extractTikTok("https://www.tiktok.com/@user/video/7400000000000000100")
+        assertTrue(result.isSuccess)
+        val video = result.getOrThrow()
+        assertEquals("Embed Fallback Clip", video.title)
+        assertEquals("Embed Author", video.author)
+        assertTrue(video.formats.any { it.downloadUrl == "https://cdn.tt.test/embed.mp4" })
+        assertTrue(video.formats.any { it.isAudioOnly && it.downloadUrl == "https://cdn.tt.test/embed.mp3" })
+    }
+
+    @Test
+    fun redditExtractor_retriesOldReddit_whenWwwRedditReturns403() = runBlocking {
+        val seenHosts = Collections.synchronizedList(mutableListOf<String>())
+        val redditJson = """
+            [
+              {
+                "data": {
+                  "children": [
+                    {
+                      "data": {
+                        "title": "Old Reddit Fallback",
+                        "author": "vpnuser",
+                        "secure_media": {
+                          "reddit_video": {
+                            "duration": 9,
+                            "fallback_url": "https://v.redd.it/old1/DASH_480.mp4",
+                            "width": 854,
+                            "height": 480,
+                            "is_gif": true
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+        """.trimIndent()
+
+        val client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                seenHosts.add(req.url.host)
+                when (req.url.host) {
+                    "www.reddit.com" -> jsonResponse(chain, 403, """{"message":"Blocked"}""")
+                    "old.reddit.com" -> jsonResponse(chain, 200, redditJson)
+                    else -> htmlResponse(chain, 404, "")
+                }
+            }
+            .build()
+
+        val result = SocialShortLinksExtractor(client)
+            .extractReddit("https://www.reddit.com/r/test/comments/old1/title/")
+        assertTrue(result.isSuccess)
+        assertEquals("Old Reddit Fallback", result.getOrThrow().title)
+        assertTrue(seenHosts.contains("www.reddit.com"))
+        assertTrue(seenHosts.contains("old.reddit.com"))
+    }
+
+    @Test
+    fun extractVideo_showsVpnSuggestionOn403And429_insteadOfGenericInternetError() = runBlocking {
+        val client403 = OkHttpClient.Builder()
+            .addInterceptor { chain -> htmlResponse(chain, 403, "Forbidden") }
+            .build()
+        val service403 = VideoExtractorService(client403)
+        val err403 = service403.extractVideo("https://www.tiktok.com/@creator/video/7400000000000000200")
+        assertTrue(err403 is VideoExtractorService.ExtractionResult.Error)
+        val suggestion403 = (err403 as VideoExtractorService.ExtractionResult.Error).suggestion.orEmpty()
+        assertTrue("Expected VPN guidance in 403 suggestion: $suggestion403", suggestion403.contains("VPN"))
+        assertTrue("Expected 403 code in suggestion: $suggestion403", suggestion403.contains("403"))
+        assertFalse(suggestion403.contains("تحقق من اتصال الإنترنت"))
+
+        val client429 = OkHttpClient.Builder()
+            .addInterceptor { chain -> htmlResponse(chain, 429, "Too Many Requests") }
+            .build()
+        val service429 = VideoExtractorService(client429)
+        val err429 = service429.extractVideo("https://www.instagram.com/reel/C9999999/")
+        assertTrue(err429 is VideoExtractorService.ExtractionResult.Error)
+        val suggestion429 = (err429 as VideoExtractorService.ExtractionResult.Error).suggestion.orEmpty()
+        assertTrue("Expected VPN guidance in 429 suggestion: $suggestion429", suggestion429.contains("VPN"))
+        assertTrue("Expected 429 code in suggestion: $suggestion429", suggestion429.contains("429"))
+    }
 }

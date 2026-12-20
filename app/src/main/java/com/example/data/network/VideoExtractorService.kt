@@ -13,6 +13,7 @@ import com.example.domain.model.SocialPlatform
 import com.example.protection.ProtectionScanStage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -87,7 +88,11 @@ class VideoExtractorService(
         val rawCacheKey = buildCacheKey(cleanUrl, cobaltBaseUrl)
         onProgress(0.12f)
 
-        if (!forceRefresh) {
+        if (forceRefresh) {
+            // Fresh sockets ensure toggling VPN on/off or switching servers does not reuse stale tunnels
+            client.connectionPool.evictAll()
+            redirectClient.connectionPool.evictAll()
+        } else {
             getCached(cacheKey)?.let { cached ->
                 onProgress(0.78f)
                 return@withContext ExtractionResult.Success(cached)
@@ -111,7 +116,7 @@ class VideoExtractorService(
             }
         }
 
-        val deferred = sharedScope.async {
+        val deferred = sharedScope.async(start = CoroutineStart.LAZY) {
             performExtraction(
                 cleanUrl = cleanUrl,
                 resolvedUrlHint = effectiveHint,
@@ -136,6 +141,7 @@ class VideoExtractorService(
         deferred.invokeOnCompletion {
             inFlightExtractions.remove(cacheKey, deferred)
         }
+        deferred.start()
 
         try {
             val result = deferred.await()
@@ -251,7 +257,18 @@ class VideoExtractorService(
                 "تعذر استخراج الوسائط من هذا الرابط. تأكد أن المنشور عام وليس خاصاً."
             }
 
+        val isRateLimited429 = errorMsg.contains("(429)") ||
+            errorMsg.contains(" 429") ||
+            errorMsg.contains("قيوداً مؤقتة")
+        val isForbidden403 = errorMsg.contains("(403)") ||
+            errorMsg.contains(" 403") ||
+            errorMsg.contains("403 Forbidden", ignoreCase = true)
+
         val suggestion = when {
+            isForbidden403 ->
+                "الخادم رفض الطلب (403)، وغالباً يحدث ذلك بسبب تشغيل VPN أو جدار حماية مؤقت. جرّب إيقاف الـ VPN أو تغيير السيرفر ثم اضغط على «إعادة»."
+            isRateLimited429 ->
+                "الخادم يفرض قيوداً مؤقتة على عدد الطلبات (429)، وقد يكون بسبب عنوان VPN مشترك. انتظر قليلاً أو غيّر سيرفر الـ VPN ثم اضغط على «إعادة»."
             errorMsg.contains("خاص") || errorMsg.contains("Private") ->
                 "المنشورات الخاصة تتطلب صلاحية وصول ولا يمكن تحميلها خارجياً."
             errorMsg.contains("الاتصال") || errorMsg.contains("الشبكة") ->

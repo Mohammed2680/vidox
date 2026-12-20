@@ -536,4 +536,96 @@ class VideoPlayerUiRobolectricTest {
             assertTrue("$tag right clipped", bounds.right <= rootBounds.right + 1.dp)
         }
     }
+
+    @Test
+    fun expandedPlayerOptionsMenu_toggleRepeatedly_keepsBottomControlsStableAndClickable() {
+        val record = DownloadRecordEntity(
+            id = 7L,
+            sourceUrl = "https://youtube.com/watch?v=clip7",
+            downloadUrl = "https://cdn.example.com/clip7.mp4",
+            platformName = SocialPlatform.YOUTUBE.name,
+            title = "اختبار ثبات القائمة السفلية",
+            author = "VIDOX",
+            qualityBadge = "1080p",
+            extension = "mp4",
+            mediaType = MediaType.VIDEO.name,
+            isAudioOnly = false,
+            status = DownloadStatus.COMPLETED.name,
+            fileUri = "content://media/external/video/media/7",
+            durationSeconds = 35
+        )
+
+        composeTestRule.setContent {
+            SafiTheme(themeMode = AppThemeMode.DARK, language = AppLanguage.ARABIC) {
+                VideoPreviewDialog(
+                    target = PreviewMediaTarget.LocalRecord(record),
+                    hasPrevious = true,
+                    hasNext = true,
+                    onPrevious = {},
+                    onNext = {},
+                    onDismiss = {}
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("player_fullscreen_button").performClick()
+        composeTestRule.waitForIdle()
+
+        val rootBoundsBefore = composeTestRule.onNodeWithTag("in_app_video_player_dialog").getUnclippedBoundsInRoot()
+        val barBoundsBefore = composeTestRule.onNodeWithTag("expanded_player_bottom_bar").getUnclippedBoundsInRoot()
+        val topBarBefore = composeTestRule.onNodeWithTag("expanded_player_top_bar").getUnclippedBoundsInRoot()
+
+        val bottomButtonTags = listOf(
+            "player_minimize_button",
+            "player_previous_button",
+            "player_play_pause_button",
+            "player_next_button",
+            "player_rotate_button"
+        )
+        val buttonBoundsBefore = bottomButtonTags.associateWith { tag ->
+            composeTestRule.onNodeWithTag(tag).getUnclippedBoundsInRoot()
+        }
+
+        // Open and close the 3-dot options menu 3 times and assert zero layout shift & full visibility
+        repeat(3) { cycle ->
+            composeTestRule.onNodeWithTag("player_options_menu_button").performClick()
+            composeTestRule.waitForIdle()
+
+            composeTestRule.onNodeWithTag("expanded_player_options_menu").assertIsDisplayed()
+            composeTestRule.onNodeWithText("كتم الصوت").assertIsDisplayed()
+            composeTestRule.onNodeWithText("إغلاق المشغل").assertIsDisplayed()
+
+            val barWhileOpen = composeTestRule.onNodeWithTag("expanded_player_bottom_bar").getUnclippedBoundsInRoot()
+            val topWhileOpen = composeTestRule.onNodeWithTag("expanded_player_top_bar").getUnclippedBoundsInRoot()
+            assertEquals("Top bar shifted on cycle $cycle", topBarBefore.top, topWhileOpen.top)
+            assertEquals("Top bar bottom shifted on cycle $cycle", topBarBefore.bottom, topWhileOpen.bottom)
+            assertEquals("Bottom bar top shifted on cycle $cycle", barBoundsBefore.top, barWhileOpen.top)
+            assertEquals("Bottom bar bottom shifted on cycle $cycle", barBoundsBefore.bottom, barWhileOpen.bottom)
+
+            bottomButtonTags.forEach { tag ->
+                val bounds = composeTestRule.onNodeWithTag(tag).getUnclippedBoundsInRoot()
+                val expected = buttonBoundsBefore.getValue(tag)
+                assertEquals("$tag top shifted on cycle $cycle", expected.top, bounds.top)
+                assertEquals("$tag bottom shifted on cycle $cycle", expected.bottom, bounds.bottom)
+                assertTrue("$tag clipped below root on cycle $cycle", bounds.bottom <= rootBoundsBefore.bottom + 1.dp)
+                composeTestRule.onNodeWithTag(tag).assertIsDisplayed()
+            }
+
+            // Dismiss menu via scrim tap on even cycles, or menu button toggle on odd cycles
+            if (cycle % 2 == 0) {
+                composeTestRule.onNodeWithTag("expanded_player_options_scrim").performClick()
+            } else {
+                composeTestRule.onNodeWithTag("player_options_menu_button").performClick()
+            }
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("expanded_player_options_menu").assertDoesNotExist()
+        }
+
+        // Bottom controls remain responsive after repeated menu toggles
+        composeTestRule.onNodeWithTag("player_play_pause_button").performClick()
+        composeTestRule.onNodeWithTag("player_rotate_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("expanded_player_bottom_bar").assertIsDisplayed()
+    }
 }

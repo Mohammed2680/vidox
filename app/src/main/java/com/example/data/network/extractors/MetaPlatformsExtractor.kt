@@ -19,6 +19,7 @@ class MetaPlatformsExtractor(private val client: OkHttpClient) {
         PRIVATE_OR_LOGIN,
         PHOTO_ONLY,
         NOT_FOUND,
+        FORBIDDEN_OR_VPN,
         RATE_LIMITED,
         UNKNOWN
     }
@@ -58,7 +59,9 @@ class MetaPlatformsExtractor(private val client: OkHttpClient) {
             IgFailureReason.PRIVATE_OR_LOGIN ->
                 "هذا الفيديو يتطلب تسجيل الدخول في إنستغرام أو ينتمي لحساب خاص (Private)."
             IgFailureReason.RATE_LIMITED ->
-                "خادم إنستغرام يفرض قيوداً مؤقتة على الطلبات. حاول مجدداً بعد قليل."
+                "خادم إنستغرام يفرض قيوداً مؤقتة على الطلبات (429). حاول مجدداً بعد قليل."
+            IgFailureReason.FORBIDDEN_OR_VPN ->
+                "خادم إنستغرام رفض الطلب (403)."
             IgFailureReason.UNKNOWN ->
                 "تعذر استخراج فيديو إنستغرام حالياً. تأكد من صحة الرابط وأن المنشور عام وليس صورة فقط."
         }
@@ -73,6 +76,7 @@ class MetaPlatformsExtractor(private val client: OkHttpClient) {
             IgFailureReason.PHOTO_ONLY -> 5
             IgFailureReason.NOT_FOUND -> 4
             IgFailureReason.RATE_LIMITED -> 3
+            IgFailureReason.FORBIDDEN_OR_VPN -> 3
             IgFailureReason.PRIVATE_OR_LOGIN -> 2
             IgFailureReason.UNKNOWN -> 0
         }
@@ -114,6 +118,10 @@ class MetaPlatformsExtractor(private val client: OkHttpClient) {
                 client.newCall(request).execute().use { response ->
                     if (response.code == 404) {
                         reason = IgFailureReason.NOT_FOUND
+                        return@use
+                    }
+                    if (response.code == 403) {
+                        reason = IgFailureReason.FORBIDDEN_OR_VPN
                         return@use
                     }
                     if (response.code == 429) {
@@ -265,6 +273,10 @@ class MetaPlatformsExtractor(private val client: OkHttpClient) {
                     .build()
 
                 client.newCall(request).execute().use { response ->
+                    if (response.code == 403) {
+                        reason = IgFailureReason.FORBIDDEN_OR_VPN
+                        return@use
+                    }
                     if (response.code == 429) {
                         reason = IgFailureReason.RATE_LIMITED
                         return@use

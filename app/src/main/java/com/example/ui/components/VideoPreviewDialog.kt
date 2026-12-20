@@ -208,6 +208,7 @@ fun VideoPreviewDialog(
 
     var isFullscreen by remember { mutableStateOf(false) }
     var isLandscape by remember { mutableStateOf(false) }
+    var isExpandedOptionsMenuOpen by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         onPipActiveChanged(mediaType == MediaType.VIDEO)
@@ -221,7 +222,10 @@ fun VideoPreviewDialog(
 
     Dialog(
         onDismissRequest = {
-            if (isFullscreen) {
+            if (isFullscreen && isExpandedOptionsMenuOpen) {
+                isExpandedOptionsMenuOpen = false
+            } else if (isFullscreen) {
+                isExpandedOptionsMenuOpen = false
                 isFullscreen = false
                 if (isLandscape) {
                     isLandscape = false
@@ -266,8 +270,23 @@ fun VideoPreviewDialog(
                         }
                     }
                 }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    window.isNavigationBarContrastEnforced = false
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                        @Suppress("DEPRECATION")
+                        window.isStatusBarContrastEnforced = false
+                    }
+                }
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                    @Suppress("DEPRECATION")
+                    window.statusBarColor = android.graphics.Color.TRANSPARENT
+                    @Suppress("DEPRECATION")
+                    window.navigationBarColor = android.graphics.Color.TRANSPARENT
+                }
                 val controller = WindowCompat.getInsetsController(window, dialogView)
                 if (isFullscreen && !isInPipMode) {
+                    controller.isAppearanceLightStatusBars = false
+                    controller.isAppearanceLightNavigationBars = false
                     controller.systemBarsBehavior =
                         WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                     controller.hide(WindowInsetsCompat.Type.systemBars())
@@ -529,6 +548,8 @@ fun VideoPreviewDialog(
                                     null
                                 },
                                 onClosePlayer = onDismiss,
+                                isOptionsMenuOpen = isExpandedOptionsMenuOpen,
+                                onOptionsMenuOpenChange = { isExpandedOptionsMenuOpen = it },
                                 onSavePosition = { posMs ->
                                     if (recordId != null) {
                                         onSavePlaybackPosition(recordId, posMs)
@@ -690,6 +711,8 @@ private fun Media3InteractivePlayer(
     hasNext: Boolean = false,
     onPrevious: (() -> Unit)? = null,
     onNext: (() -> Unit)? = null,
+    isOptionsMenuOpen: Boolean = false,
+    onOptionsMenuOpenChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -1499,7 +1522,9 @@ private fun Media3InteractivePlayer(
                 onHandOffToBackground = { onHandOffToBackground(effectivePos, playbackSpeed) },
                 onShare = onShare,
                 onOpenExternal = onOpenExternal,
-                onClosePlayer = onClosePlayer
+                onClosePlayer = onClosePlayer,
+                isOptionsMenuVisibleOverride = isOptionsMenuOpen,
+                onOptionsMenuVisibleChange = onOptionsMenuOpenChange
             )
         }
     } else if (isSplitCompactLayout && !isInPipMode) {

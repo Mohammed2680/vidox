@@ -1,10 +1,13 @@
 package com.example.ui.components
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -30,8 +33,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilterChip
@@ -46,7 +47,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -55,8 +58,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -74,6 +81,7 @@ private val EXPANDED_SPEED_OPTIONS = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
 
 internal data class ExpandedBottomBarMetrics(
     val bottomBarVerticalPadding: Dp,
+    val bottomBarSafetyMargin: Dp,
     val bottomBarHorizontalPadding: Dp,
     val playPauseButtonSize: Dp,
     val playPauseIconSize: Dp,
@@ -95,6 +103,7 @@ internal fun computeExpandedBottomBarMetrics(
     return when {
         isShortScreen -> ExpandedBottomBarMetrics(
             bottomBarVerticalPadding = 2.dp,
+            bottomBarSafetyMargin = 2.dp,
             bottomBarHorizontalPadding = 8.dp,
             playPauseButtonSize = 48.dp,
             playPauseIconSize = 24.dp,
@@ -108,6 +117,7 @@ internal fun computeExpandedBottomBarMetrics(
         )
         isCompactHeight -> ExpandedBottomBarMetrics(
             bottomBarVerticalPadding = 3.dp,
+            bottomBarSafetyMargin = 3.dp,
             bottomBarHorizontalPadding = 10.dp,
             playPauseButtonSize = 48.dp,
             playPauseIconSize = 25.dp,
@@ -120,7 +130,8 @@ internal fun computeExpandedBottomBarMetrics(
             secondarySideIconSize = 21.dp
         )
         else -> ExpandedBottomBarMetrics(
-            bottomBarVerticalPadding = 4.dp,
+            bottomBarVerticalPadding = 3.dp,
+            bottomBarSafetyMargin = 4.dp,
             bottomBarHorizontalPadding = 12.dp,
             playPauseButtonSize = 48.dp,
             playPauseIconSize = 26.dp,
@@ -183,12 +194,33 @@ internal fun ExpandedVideoPlayerOverlay(
     onHandOffToBackground: () -> Unit,
     onShare: (() -> Unit)?,
     onOpenExternal: (() -> Unit)?,
-    onClosePlayer: () -> Unit
+    onClosePlayer: () -> Unit,
+    onOptionsMenuOpenChanged: (Boolean) -> Unit = {},
+    isOptionsMenuVisibleOverride: Boolean? = null,
+    onOptionsMenuVisibleChange: ((Boolean) -> Unit)? = null
 ) {
     val strings = LocalAppStrings.current
-    var showOptionsMenu by remember { mutableStateOf(false) }
+    val density = LocalDensity.current
+    var internalShowOptionsMenu by remember { mutableStateOf(false) }
+    val showOptionsMenu = isOptionsMenuVisibleOverride ?: internalShowOptionsMenu
+    val setShowOptionsMenu: (Boolean) -> Unit = { open ->
+        internalShowOptionsMenu = open
+        onOptionsMenuVisibleChange?.invoke(open)
+        onOptionsMenuOpenChanged(open)
+    }
     var showSpeedPicker by remember { mutableStateOf(false) }
     var showVolumeBar by remember { mutableStateOf(false) }
+    var topBarHeightPx by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(isControlsVisible, isControlsLocked) {
+        if ((!isControlsVisible || isControlsLocked) && showOptionsMenu) {
+            setShowOptionsMenu(false)
+        }
+    }
+
+    BackHandler(enabled = showOptionsMenu) {
+        setShowOptionsMenu(false)
+    }
 
     val volumePercent = (volumeLevel.coerceIn(0f, 1f) * 100f).roundToInt()
     val volumeIcon = when {
@@ -223,6 +255,7 @@ internal fun ExpandedVideoPlayerOverlay(
                 color = Color.Black.copy(alpha = 0.94f),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .onSizeChanged { topBarHeightPx = it.height }
                     .testTag("expanded_player_top_bar")
             ) {
                 Row(
@@ -259,111 +292,23 @@ internal fun ExpandedVideoPlayerOverlay(
                             .testTag("expanded_player_title")
                     )
 
-                    Box {
-                        IconButton(
-                            onClick = { showOptionsMenu = true },
-                            modifier = Modifier.testTag("player_options_menu_button")
-                        ) {
-                            Icon(
-                                imageVector = VidoxIcons.MoreVert,
-                                contentDescription = if (strings.isArabic) "خيارات الفيديو" else "Video options",
-                                tint = Color.White,
-                                modifier = Modifier.size(24.dp)
-                            )
-                        }
-
-                        DropdownMenu(
-                            expanded = showOptionsMenu,
-                            onDismissRequest = { showOptionsMenu = false },
-                            containerColor = Color(0xFF1A1F23)
-                        ) {
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = if (strings.isArabic) {
-                                            if (volumeLevel <= 0f) "إلغاء كتم الصوت" else "كتم الصوت"
-                                        } else {
-                                            if (volumeLevel <= 0f) "Unmute audio" else "Mute audio"
-                                        },
-                                        color = Color.White
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(volumeIcon, contentDescription = null, tint = Color.White)
-                                },
-                                onClick = {
-                                    showOptionsMenu = false
-                                    onToggleMute()
-                                }
-                            )
-
-                            if (backgroundAudioEnabled) {
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = if (strings.isArabic) "تشغيل في الخلفية" else "Background Playback",
-                                            color = Color.White
-                                        )
-                                    },
-                                    leadingIcon = {
-                                        Icon(VidoxIcons.Headphones, contentDescription = null, tint = Color.White)
-                                    },
-                                    onClick = {
-                                        showOptionsMenu = false
-                                        onHandOffToBackground()
-                                    }
-                                )
+                    IconButton(
+                        onClick = {
+                            val next = !showOptionsMenu
+                            if (next) {
+                                showVolumeBar = false
+                                showSpeedPicker = false
                             }
-
-                            if (canShareOrExternal && onOpenExternal != null) {
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = if (strings.isArabic) "مشغل خارجي" else "External Player",
-                                            color = Color.White
-                                        )
-                                    },
-                                    leadingIcon = {
-                                        Icon(VidoxIcons.OpenExternal, contentDescription = null, tint = Color.White)
-                                    },
-                                    onClick = {
-                                        showOptionsMenu = false
-                                        onOpenExternal()
-                                    }
-                                )
-                            }
-
-                            if (canShareOrExternal && onShare != null) {
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(text = strings.share, color = Color.White)
-                                    },
-                                    leadingIcon = {
-                                        Icon(VidoxIcons.Share, contentDescription = null, tint = Color.White)
-                                    },
-                                    onClick = {
-                                        showOptionsMenu = false
-                                        onShare()
-                                    }
-                                )
-                            }
-
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = if (strings.isArabic) "إغلاق المشغل" else "Close player",
-                                        color = MaterialTheme.colorScheme.error
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(VidoxIcons.Close, contentDescription = null, tint = MaterialTheme.colorScheme.error)
-                                },
-                                onClick = {
-                                    showOptionsMenu = false
-                                    onClosePlayer()
-                                }
-                            )
-                        }
+                            setShowOptionsMenu(next)
+                        },
+                        modifier = Modifier.testTag("player_options_menu_button")
+                    ) {
+                        Icon(
+                            imageVector = VidoxIcons.MoreVert,
+                            contentDescription = if (strings.isArabic) "خيارات الفيديو" else "Video options",
+                            tint = Color.White,
+                            modifier = Modifier.size(24.dp)
+                        )
                     }
                 }
             }
@@ -765,8 +710,10 @@ internal fun ExpandedVideoPlayerOverlay(
                             .windowInsetsPadding(bottomSafeInsets)
                             .windowInsetsPadding(horizontalSafeInsets)
                             .padding(
-                                horizontal = bottomMetrics.bottomBarHorizontalPadding,
-                                vertical = bottomMetrics.bottomBarVerticalPadding
+                                start = bottomMetrics.bottomBarHorizontalPadding,
+                                end = bottomMetrics.bottomBarHorizontalPadding,
+                                top = bottomMetrics.bottomBarVerticalPadding,
+                                bottom = bottomMetrics.bottomBarVerticalPadding + bottomMetrics.bottomBarSafetyMargin
                             ),
                         horizontalArrangement = Arrangement.SpaceEvenly,
                         verticalAlignment = Alignment.CenterVertically
@@ -867,6 +814,143 @@ internal fun ExpandedVideoPlayerOverlay(
                 }
             }
         }
+
+        // 5. Isolated In-Hierarchy Options Menu (avoids Android PopupWindow focus steal & system bar flicker)
+        if (showOptionsMenu && isControlsVisible && !isControlsLocked) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = { setShowOptionsMenu(false) }
+                    )
+                    .testTag("expanded_player_options_scrim")
+            )
+        }
+
+        AnimatedVisibility(
+            visible = showOptionsMenu && isControlsVisible && !isControlsLocked,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(
+                    top = if (topBarHeightPx > 0) {
+                        with(density) { topBarHeightPx.toDp() } + 4.dp
+                    } else {
+                        56.dp
+                    }
+                )
+                .windowInsetsPadding(horizontalSafeInsets)
+                .padding(end = 8.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = Color(0xFF1A1F23),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.12f)),
+                shadowElevation = 10.dp,
+                tonalElevation = 0.dp,
+                modifier = Modifier
+                    .widthIn(min = 196.dp, max = 260.dp)
+                    .testTag("expanded_player_options_menu")
+            ) {
+                Column(modifier = Modifier.padding(vertical = 6.dp)) {
+                    ExpandedOptionsMenuItem(
+                        icon = volumeIcon,
+                        label = if (strings.isArabic) {
+                            if (volumeLevel <= 0f) "إلغاء كتم الصوت" else "كتم الصوت"
+                        } else {
+                            if (volumeLevel <= 0f) "Unmute audio" else "Mute audio"
+                        },
+                        tint = Color.White,
+                        onClick = {
+                            setShowOptionsMenu(false)
+                            onToggleMute()
+                        }
+                    )
+
+                    if (backgroundAudioEnabled) {
+                        ExpandedOptionsMenuItem(
+                            icon = VidoxIcons.Headphones,
+                            label = if (strings.isArabic) "تشغيل في الخلفية" else "Background Playback",
+                            tint = Color.White,
+                            onClick = {
+                                setShowOptionsMenu(false)
+                                onHandOffToBackground()
+                            }
+                        )
+                    }
+
+                    if (canShareOrExternal && onOpenExternal != null) {
+                        ExpandedOptionsMenuItem(
+                            icon = VidoxIcons.OpenExternal,
+                            label = if (strings.isArabic) "مشغل خارجي" else "External Player",
+                            tint = Color.White,
+                            onClick = {
+                                setShowOptionsMenu(false)
+                                onOpenExternal()
+                            }
+                        )
+                    }
+
+                    if (canShareOrExternal && onShare != null) {
+                        ExpandedOptionsMenuItem(
+                            icon = VidoxIcons.Share,
+                            label = strings.share,
+                            tint = Color.White,
+                            onClick = {
+                                setShowOptionsMenu(false)
+                                onShare()
+                            }
+                        )
+                    }
+
+                    ExpandedOptionsMenuItem(
+                        icon = VidoxIcons.Close,
+                        label = if (strings.isArabic) "إغلاق المشغل" else "Close player",
+                        tint = MaterialTheme.colorScheme.error,
+                        onClick = {
+                            setShowOptionsMenu(false)
+                            onClosePlayer()
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ExpandedOptionsMenuItem(
+    icon: ImageVector,
+    label: String,
+    tint: Color,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(22.dp)
+        )
+        Text(
+            text = label,
+            color = tint,
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 

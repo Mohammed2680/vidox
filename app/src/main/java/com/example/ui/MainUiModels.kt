@@ -121,6 +121,7 @@ data class MainUiState(
     val previewIndex: Int = -1,
     val isDownloadActionInProgress: Boolean = false,
     val snackbarMessage: String? = null,
+    val isUnsupportedPlatformNoticeVisible: Boolean = false,
     val protectionScanStage: ProtectionScanStage = ProtectionScanStage.IDLE,
     val protectionScanProgress: Float = 0f,
     val isRefreshingBlocklist: Boolean = false,

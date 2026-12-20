@@ -26,13 +26,16 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowLooper
+import java.util.Locale
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -60,6 +63,41 @@ class ClipboardDetectionRobolectricTest {
         assertEquals(SocialPlatform.DIRECT, SocialPlatform.detectFromUrl("https://www.google.com/search?q=youtube.com"))
         assertEquals(SocialPlatform.DIRECT, SocialPlatform.detectFromUrl("https://tiktok.com.evil.site/video/1"))
         assertEquals(SocialPlatform.DIRECT, SocialPlatform.detectFromUrl("https://example.com/reddit.com"))
+    }
+
+    @Test
+    fun youtubeDetector_recognizesCommonHostsAndPathsWithoutMatchingSpoofs() {
+        val youtubeUrls = listOf(
+            "https://youtube.com/watch?v=clip123",
+            "https://www.youtube.com/watch?v=clip123",
+            "https://m.youtube.com/watch?v=clip123",
+            "https://youtu.be/clip123",
+            "https://youtube.com/shorts/clip123",
+            "https://www.youtube.com/live/clip123",
+            "www.youtube.com/shorts/clip123",
+            "m.youtube.com/live/clip123",
+            "youtu.be/clip123",
+            "Watch this: https://youtube.com/watch?v=clip123."
+        )
+        youtubeUrls.forEach { input ->
+            assertNotNull("Expected YouTube URL to be detected: $input", ClipboardUrlValidator.extractYouTubeUrl(input))
+        }
+
+        listOf(
+            "https://not-youtube.com/watch?v=clip123",
+            "https://youtube.com.evil.example/watch?v=clip123",
+            "https://example.com/youtube.com/watch?v=clip123",
+            "I love youtube.com and videos"
+        ).forEach { input ->
+            assertNull("Lookalike or plain-text mention must not be detected: $input", ClipboardUrlValidator.extractYouTubeUrl(input))
+        }
+
+        assertNull(ClipboardUrlValidator.validateSupportedMediaUrl("https://youtube.com/shorts/clip123"))
+        assertEquals("Unsupported Platform", ClipboardUrlValidator.UNSUPPORTED_YOUTUBE_TITLE)
+        assertEquals(
+            "VIDOX does not currently support YouTube links due to restrictions and policies imposed by the YouTube platform. Please use a link from one of the supported platforms.",
+            ClipboardUrlValidator.UNSUPPORTED_YOUTUBE_MESSAGE
+        )
     }
 
     @Test
@@ -255,35 +293,118 @@ class ClipboardDetectionRobolectricTest {
             assertNull(vm.uiState.value.snackbarMessage)
         }
 
-        // Valid Arabic default notification
-        prefs.setLanguage(AppLanguage.ARABIC)
-        awaitCondition { it.preferences.language == AppLanguage.ARABIC }
+        val previousLocale = Locale.getDefault()
+        try {
+            assertEquals(AppLanguage.SYSTEM, awaitCondition { it.preferences.language == AppLanguage.SYSTEM }.preferences.language)
+            Locale.setDefault(Locale.forLanguageTag("ar-SA"))
 
-        val url = "https://www.tiktok.com/@vidox/video/987654321"
-        vm.onClipboardTextChecked(url, forcePaste = false)
-        val arabicState = awaitCondition { it.detectedClipboardLink != null }
-        assertEquals(ClipboardUrlValidator.NOTIFICATION_ARABIC, arabicState.snackbarMessage)
-        assertEquals(SocialPlatform.TIKTOK, arabicState.detectedClipboardLink?.platform)
+            val url = "https://www.tiktok.com/@vidox/video/987654321"
+            vm.onClipboardTextChecked(url, forcePaste = false)
+            val arabicState = awaitCondition { it.detectedClipboardLink != null }
+            assertEquals(ClipboardUrlValidator.NOTIFICATION_ARABIC, arabicState.snackbarMessage)
+            assertEquals(SocialPlatform.TIKTOK, arabicState.detectedClipboardLink?.platform)
 
-        // Duplicate notification suppressed (even with variant without www. and with trailing slash)
-        vm.consumeSnackbar()
-        vm.dismissDetectedClipboardLink()
-        awaitCondition { it.detectedClipboardLink == null && it.snackbarMessage == null }
+            // Duplicate notification suppressed (even with variant without www. and with trailing slash)
+            vm.consumeSnackbar()
+            vm.dismissDetectedClipboardLink()
+            awaitCondition { it.detectedClipboardLink == null && it.snackbarMessage == null }
 
-        vm.onClipboardTextChecked("https://tiktok.com/@vidox/video/987654321/", forcePaste = false)
-        ShadowLooper.idleMainLooper()
-        assertNull(vm.uiState.value.detectedClipboardLink)
-        assertNull(vm.uiState.value.snackbarMessage)
+            vm.onClipboardTextChecked("https://tiktok.com/@vidox/video/987654321/", forcePaste = false)
+            ShadowLooper.idleMainLooper()
+            assertNull(vm.uiState.value.detectedClipboardLink)
+            assertNull(vm.uiState.value.snackbarMessage)
 
-        // English exact notification on a newly copied valid URL
-        prefs.setLanguage(AppLanguage.ENGLISH)
-        awaitCondition { it.preferences.language == AppLanguage.ENGLISH }
+            Locale.setDefault(Locale.forLanguageTag("en-US"))
+            val url2 = "https://www.instagram.com/reel/NEWREEL123/"
+            vm.onClipboardTextChecked(url2, forcePaste = false)
+            val englishState = awaitCondition { it.detectedClipboardLink?.url == url2 }
+            assertEquals(ClipboardUrlValidator.NOTIFICATION_ENGLISH, englishState.snackbarMessage)
+            assertEquals(SocialPlatform.INSTAGRAM, englishState.detectedClipboardLink?.platform)
+        } finally {
+            Locale.setDefault(previousLocale)
+            collectJob.cancel()
+            db.close()
+        }
+    }
 
-        val url2 = "https://www.instagram.com/reel/NEWREEL123/"
-        vm.onClipboardTextChecked(url2, forcePaste = false)
-        val englishState = awaitCondition { it.detectedClipboardLink?.url == url2 }
-        assertEquals(ClipboardUrlValidator.NOTIFICATION_ENGLISH, englishState.snackbarMessage)
-        assertEquals(SocialPlatform.INSTAGRAM, englishState.detectedClipboardLink?.platform)
+    @Test
+    fun viewModel_blocksYoutubeFromClipboardManualAndShareInputs() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, SafiDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val prefs = PreferencesRepository(context)
+        val repo = DownloadRepository(
+            context = context,
+            dao = db.downloadRecordDao(),
+            linkHistoryDao = db.linkHistoryDao(),
+            preferencesRepository = prefs,
+            extractorService = VideoExtractorService(),
+            mediaDownloader = MediaDownloader(context)
+        )
+        var extractionCalls = 0
+        val vm = MainViewModel(
+            repository = repo,
+            preferencesRepository = prefs,
+            extractionRunner = { _, _, _, _ ->
+                extractionCalls++
+                DownloadRepository.ProtectedExtractionResult.Error("Unexpected extraction")
+            }
+        )
+        val collectJob = CoroutineScope(Dispatchers.IO).launch { vm.uiState.collect {} }
+
+        suspend fun awaitState(predicate: (MainUiState) -> Boolean): MainUiState {
+            val deadline = System.currentTimeMillis() + 5_000L
+            while (System.currentTimeMillis() < deadline) {
+                ShadowLooper.idleMainLooper()
+                if (predicate(vm.uiState.value)) return vm.uiState.value
+                delay(25L)
+            }
+            ShadowLooper.idleMainLooper()
+            return vm.uiState.value
+        }
+
+        vm.onClipboardTextChecked("https://youtube.com/watch?v=clip123", forcePaste = false)
+        var state = awaitState { it.isUnsupportedPlatformNoticeVisible }
+        assertNull(state.snackbarMessage)
+        assertNull(state.detectedClipboardLink)
+        assertFalse(state.isExtractionPopupVisible)
+        assertFalse(state.extractionState is com.example.ui.ExtractionUiState.Loading)
+        assertEquals(0, extractionCalls)
+
+        vm.dismissUnsupportedPlatformNotice()
+        awaitState { !it.isUnsupportedPlatformNoticeVisible }
+        vm.onClipboardTextChecked("https://youtu.be/clip123", forcePaste = true)
+        state = awaitState { it.isUnsupportedPlatformNoticeVisible && it.urlInput == "https://youtu.be/clip123" }
+        assertNull(state.snackbarMessage)
+        assertEquals(0, extractionCalls)
+
+        vm.dismissUnsupportedPlatformNotice()
+        awaitState { !it.isUnsupportedPlatformNoticeVisible }
+        vm.onUrlInputChange("https://www.youtube.com/shorts/clip123")
+        state = awaitState { it.isUnsupportedPlatformNoticeVisible }
+        assertNull(state.snackbarMessage)
+        assertFalse(state.isExtractionPopupVisible)
+
+        vm.dismissUnsupportedPlatformNotice()
+        awaitState { !it.isUnsupportedPlatformNoticeVisible }
+        vm.analyzeCurrentUrl()
+        state = awaitState { it.isUnsupportedPlatformNoticeVisible }
+        assertFalse(state.isExtractionPopupVisible)
+        assertEquals(0, extractionCalls)
+
+        vm.dismissUnsupportedPlatformNotice()
+        awaitState { !it.isUnsupportedPlatformNoticeVisible }
+        vm.onShareIntentUrl("https://m.youtube.com/live/clip123")
+        state = awaitState { it.isUnsupportedPlatformNoticeVisible }
+        assertNull(state.snackbarMessage)
+        assertEquals(0, extractionCalls)
+
+        vm.dismissUnsupportedPlatformNotice()
+        awaitState { !it.isUnsupportedPlatformNoticeVisible }
+        vm.onUrlInputChange("https://www.tiktok.com/@vidox/video/123456")
+        state = awaitState { it.urlInput.contains("tiktok.com") }
+        assertFalse(state.isUnsupportedPlatformNoticeVisible)
 
         collectJob.cancel()
         db.close()

@@ -193,10 +193,7 @@ val EnglishStrings = AppStrings(
 )
 
 fun stringsFor(language: AppLanguage): AppStrings {
-    return when (language) {
-        AppLanguage.ARABIC -> ArabicStrings
-        AppLanguage.ENGLISH -> EnglishStrings
-    }
+    return if (language.isArabic) ArabicStrings else EnglishStrings
 }
 
 val LocalAppStrings = compositionLocalOf { ArabicStrings }

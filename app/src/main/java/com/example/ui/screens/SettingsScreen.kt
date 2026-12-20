@@ -94,7 +94,7 @@ import kotlinx.coroutines.delay
 fun SettingsScreen(
     preferences: UserPreferences,
     records: List<DownloadRecordEntity>,
-    onLanguageChange: (AppLanguage) -> Unit,
+    onLanguageChange: (AppLanguage) -> Unit = {},
     onThemeModeChange: (AppThemeMode) -> Unit,
     onPreferredQualityChange: (PreferredQuality) -> Unit,
     onMaxSizeMbChange: (Int) -> Unit,
@@ -235,32 +235,34 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            AppLanguage.entries.forEach { lang ->
-                                val selected = preferences.language == lang
-                                FilterChip(
-                                    selected = selected,
-                                    onClick = { onLanguageChange(lang) },
-                                    shape = RoundedCornerShape(VidoxTokens.RadiusChip),
-                                    label = {
-                                        Text(
-                                            text = if (strings.isArabic) lang.arabicLabel else lang.englishLabel,
-                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-                                        )
-                                    },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                                        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                        selectedLabelColor = MaterialTheme.colorScheme.primary
-                                    ),
-                                    border = FilterChipDefaults.filterChipBorder(
-                                        enabled = true,
+                            AppLanguage.entries
+                                .filter { it != AppLanguage.SYSTEM }
+                                .forEach { lang ->
+                                    val selected = if (lang == AppLanguage.ARABIC) strings.isArabic else !strings.isArabic
+                                    FilterChip(
                                         selected = selected,
-                                        borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
-                                        selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
-                                    ),
-                                    modifier = Modifier.testTag("lang_option_${lang.name}")
-                                )
-                            }
+                                        onClick = { onLanguageChange(lang) },
+                                        shape = RoundedCornerShape(VidoxTokens.RadiusChip),
+                                        label = {
+                                            Text(
+                                                text = if (strings.isArabic) lang.arabicLabel else lang.englishLabel,
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                                            )
+                                        },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                            selectedLabelColor = MaterialTheme.colorScheme.primary
+                                        ),
+                                        border = FilterChipDefaults.filterChipBorder(
+                                            enabled = true,
+                                            selected = selected,
+                                            borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                                            selectedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                                        ),
+                                        modifier = Modifier.testTag("lang_option_${lang.name}")
+                                    )
+                                }
                         }
                     }
 

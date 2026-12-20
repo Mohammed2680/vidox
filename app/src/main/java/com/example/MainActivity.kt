@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -47,8 +48,10 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -59,9 +62,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
@@ -83,13 +88,13 @@ import com.example.play.PlayAppUpdateManager
 import com.example.play.PlayInAppReviewManager
 import com.example.ui.ClipboardAutoReader
 import com.example.ui.ClipboardProbeResult
+import com.example.ui.ClipboardUrlValidator
 import com.example.ui.ExtractionUiState
 import com.example.ui.LibraryCategory
 import com.example.ui.MainUiState
 import com.example.ui.MainViewModel
 import com.example.ui.PreviewMediaTarget
 import com.example.ui.WhatsAppStatusViewModel
-import com.example.data.local.AppLanguage
 import com.example.ui.components.ContentBlockedDialog
 import com.example.ui.components.DuplicateDownloadDialog
 import com.example.ui.components.ExtractionResultBottomSheet
@@ -332,6 +337,7 @@ private fun SafiMainApp(
 ) {
     val context = LocalContext.current
     val strings = LocalAppStrings.current
+    val isAppArabic = strings.isArabic
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: SafiRoute.HOME.route
@@ -828,6 +834,23 @@ private fun SafiMainApp(
         }
     }
 
+    if (uiState.isUnsupportedPlatformNoticeVisible) {
+        CompositionLocalProvider(
+            LocalLayoutDirection provides if (isAppArabic) LayoutDirection.Rtl else LayoutDirection.Ltr
+        ) {
+            AlertDialog(
+                onDismissRequest = viewModel::dismissUnsupportedPlatformNotice,
+                title = { Text(ClipboardUrlValidator.unsupportedYoutubeTitle(isAppArabic)) },
+                text = { Text(ClipboardUrlValidator.unsupportedYoutubeMessage(isAppArabic)) },
+                confirmButton = {
+                    TextButton(onClick = viewModel::dismissUnsupportedPlatformNotice) {
+                        Text(if (isAppArabic) "حسناً" else "OK")
+                    }
+                }
+            )
+        }
+    }
+
     if (uiState.isExtractionPopupVisible && uiState.extractionState !is ExtractionUiState.Idle) {
         val currentState = uiState.extractionState
         val isBlockedPopup = currentState is ExtractionUiState.Blocked ||
@@ -836,7 +859,7 @@ private fun SafiMainApp(
 
         if (isBlockedPopup) {
             ContentBlockedDialog(
-                isArabic = uiState.preferences.language == AppLanguage.ARABIC,
+                isArabic = strings.isArabic,
                 onDismiss = viewModel::dismissExtractionPopup
             )
         } else {

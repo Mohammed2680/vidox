@@ -22,12 +22,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -103,7 +103,7 @@ internal fun computeExpandedBottomBarMetrics(
     return when {
         isShortScreen -> ExpandedBottomBarMetrics(
             bottomBarVerticalPadding = 2.dp,
-            bottomBarSafetyMargin = 2.dp,
+            bottomBarSafetyMargin = 8.dp,
             bottomBarHorizontalPadding = 8.dp,
             playPauseButtonSize = 48.dp,
             playPauseIconSize = 24.dp,
@@ -117,7 +117,7 @@ internal fun computeExpandedBottomBarMetrics(
         )
         isCompactHeight -> ExpandedBottomBarMetrics(
             bottomBarVerticalPadding = 3.dp,
-            bottomBarSafetyMargin = 3.dp,
+            bottomBarSafetyMargin = 10.dp,
             bottomBarHorizontalPadding = 10.dp,
             playPauseButtonSize = 48.dp,
             playPauseIconSize = 25.dp,
@@ -131,7 +131,7 @@ internal fun computeExpandedBottomBarMetrics(
         )
         else -> ExpandedBottomBarMetrics(
             bottomBarVerticalPadding = 3.dp,
-            bottomBarSafetyMargin = 4.dp,
+            bottomBarSafetyMargin = 12.dp,
             bottomBarHorizontalPadding = 12.dp,
             playPauseButtonSize = 48.dp,
             playPauseIconSize = 26.dp,
@@ -235,10 +235,12 @@ internal fun ExpandedVideoPlayerOverlay(
             availableHeight = maxHeight,
             isLandscape = isLandscape || maxWidth > maxHeight
         )
-        val topSafeInsets = WindowInsets.statusBars
+        // Use visibility-independent insets so transient system bars (e.g. screenshot UI)
+        // cannot remeasure and shift the fullscreen controls while they are visible.
+        val topSafeInsets = WindowInsets.statusBarsIgnoringVisibility
             .union(WindowInsets.displayCutout)
             .only(WindowInsetsSides.Top)
-        val bottomSafeInsets = WindowInsets.navigationBars
+        val bottomSafeInsets = WindowInsets.navigationBarsIgnoringVisibility
             .union(WindowInsets.displayCutout)
             .only(WindowInsetsSides.Bottom)
         val horizontalSafeInsets = WindowInsets.safeDrawing

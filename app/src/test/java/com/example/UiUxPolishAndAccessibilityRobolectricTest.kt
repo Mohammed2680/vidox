@@ -332,8 +332,7 @@ class UiUxPolishAndAccessibilityRobolectricTest {
                                 contentProtectionEnabled = true
                             ),
                             records = emptyList(),
-                            onLanguageChange = {},
-                            onThemeModeChange = {},
+                                                        onThemeModeChange = {},
                             onPreferredQualityChange = {},
                             onMaxSizeMbChange = {},
                             onSaveSubfolderChange = {},
@@ -586,8 +585,7 @@ class UiUxPolishAndAccessibilityRobolectricTest {
                     SettingsScreen(
                         preferences = persisted.copy(language = AppLanguage.ENGLISH),
                         records = emptyList(),
-                        onLanguageChange = {},
-                        onThemeModeChange = {},
+                                                onThemeModeChange = {},
                         onPreferredQualityChange = {},
                         onMaxSizeMbChange = {},
                         onSaveSubfolderChange = {},
@@ -718,8 +716,7 @@ class UiUxPolishAndAccessibilityRobolectricTest {
                         preferredQuality = selectedQuality
                     ),
                     records = emptyList(),
-                    onLanguageChange = {},
-                    onThemeModeChange = {},
+                                        onThemeModeChange = {},
                     onPreferredQualityChange = { selectedQuality = it },
                     onMaxSizeMbChange = {},
                     onSaveSubfolderChange = {},
@@ -760,14 +757,17 @@ class UiUxPolishAndAccessibilityRobolectricTest {
         composeTestRule.onNodeWithText("Download completion notifications").assertDoesNotExist()
         composeTestRule.onNodeWithText("Automatically Detect Links from Clipboard").assertDoesNotExist()
 
-        // Expand Customization -> Language & Appearance appear, then collapse again
+        // Expand Customization -> Arabic/English choices appear; automatic system mode stays hidden.
         composeTestRule.onNodeWithTag("settings_header_customization").performClick()
         composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("lang_option_ARABIC").assertIsDisplayed()
         composeTestRule.onNodeWithTag("lang_option_ENGLISH").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("lang_option_SYSTEM").assertDoesNotExist()
         composeTestRule.onNodeWithTag("theme_option_SYSTEM").assertIsDisplayed()
         composeTestRule.onNodeWithTag("settings_header_customization").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("lang_option_ENGLISH").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("theme_option_SYSTEM").assertDoesNotExist()
 
         // Expand Quality -> all 6 options appear and selection updates
         composeTestRule.onNodeWithTag("settings_lazy_column")

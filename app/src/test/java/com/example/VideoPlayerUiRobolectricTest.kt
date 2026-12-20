@@ -510,7 +510,7 @@ class VideoPlayerUiRobolectricTest {
         val barBounds = composeTestRule.onNodeWithTag("expanded_player_bottom_bar").getUnclippedBoundsInRoot()
         val barHeight = barBounds.bottom - barBounds.top
 
-        assertTrue("Expected compact bottom bar <= 60dp, was $barHeight", barHeight <= 60.dp)
+        assertTrue("Expected bottom bar with reserved system-bar clearance <= 104dp, was $barHeight", barHeight <= 104.dp)
         assertTrue("Bottom bar bottom edge must not exceed root bottom", barBounds.bottom <= rootBounds.bottom + 1.dp)
 
         val bottomButtonTags = listOf(
@@ -532,6 +532,7 @@ class VideoPlayerUiRobolectricTest {
             assertTrue("$tag top clipped above bottom bar", bounds.top >= barBounds.top - 1.dp)
             assertTrue("$tag bottom clipped below bottom bar", bounds.bottom <= barBounds.bottom + 1.dp)
             assertTrue("$tag bottom clipped below root", bounds.bottom <= rootBounds.bottom + 1.dp)
+            assertTrue("$tag must keep at least 8dp of breathing room below its touch target", bounds.bottom <= rootBounds.bottom - 8.dp)
             assertTrue("$tag left clipped", bounds.left >= rootBounds.left - 1.dp)
             assertTrue("$tag right clipped", bounds.right <= rootBounds.right + 1.dp)
         }

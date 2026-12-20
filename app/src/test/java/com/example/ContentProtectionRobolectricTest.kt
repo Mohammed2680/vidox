@@ -748,8 +748,7 @@ class ContentProtectionRobolectricTest {
                 SettingsScreen(
                     preferences = UserPreferences(language = AppLanguage.ENGLISH),
                     records = emptyList(),
-                    onLanguageChange = {},
-                    onThemeModeChange = {},
+                                        onThemeModeChange = {},
                     onPreferredQualityChange = {},
                     onMaxSizeMbChange = {},
                     onSaveSubfolderChange = {},

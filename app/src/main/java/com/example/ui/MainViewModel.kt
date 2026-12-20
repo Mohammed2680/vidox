@@ -36,7 +36,15 @@ import kotlinx.coroutines.launch
 class MainViewModel(
     private val repository: DownloadRepository,
     private val preferencesRepository: PreferencesRepository,
-    private val adultDomainDatabase: AdultDomainDatabase = AdultDomainDatabase(preferencesRepository)
+    private val adultDomainDatabase: AdultDomainDatabase = AdultDomainDatabase(preferencesRepository),
+    private val extractionRunner: suspend (
+        String,
+        Boolean,
+        (ProtectionScanStage) -> Unit,
+        (Float) -> Unit
+    ) -> DownloadRepository.ProtectedExtractionResult = { raw, refresh, onStage, onProgress ->
+        repository.extractAndProtectVideo(raw, refresh, onStage, onProgress)
+    }
 ) : ViewModel() {
 
     private data class UiControlState(
@@ -62,6 +70,7 @@ class MainViewModel(
         val previewIndex: Int = -1,
         val isDownloadActionInProgress: Boolean = false,
         val snackbarMessage: String? = null,
+        val isUnsupportedPlatformNoticeVisible: Boolean = false,
         val protectionScanStage: ProtectionScanStage = ProtectionScanStage.IDLE,
         val protectionScanProgress: Float = 0f,
         val isRefreshingBlocklist: Boolean = false,
@@ -126,6 +135,7 @@ class MainViewModel(
             previewIndex = ctrl.previewIndex,
             isDownloadActionInProgress = ctrl.isDownloadActionInProgress,
             snackbarMessage = ctrl.snackbarMessage,
+            isUnsupportedPlatformNoticeVisible = ctrl.isUnsupportedPlatformNoticeVisible,
             protectionScanStage = ctrl.protectionScanStage,
             protectionScanProgress = ctrl.protectionScanProgress,
             isRefreshingBlocklist = ctrl.isRefreshingBlocklist,
@@ -138,6 +148,11 @@ class MainViewModel(
     )
 
     fun onUrlInputChange(newUrl: String) {
+        if (ClipboardUrlValidator.extractYouTubeUrl(newUrl) != null) {
+            controls.update { it.copy(urlInput = newUrl) }
+            showUnsupportedPlatformNotice()
+            return
+        }
         if (newUrl.isBlank()) {
             cancelActiveAnalysis()
         }
@@ -145,6 +160,7 @@ class MainViewModel(
             val isBlank = newUrl.isBlank()
             it.copy(
                 urlInput = newUrl,
+                isUnsupportedPlatformNoticeVisible = false,
                 isExtractionPopupVisible = if (isBlank) false else it.isExtractionPopupVisible,
                 extractionState = if (isBlank) ExtractionUiState.Idle else it.extractionState
             )
@@ -156,6 +172,7 @@ class MainViewModel(
         controls.update {
             it.copy(
                 urlInput = "",
+                isUnsupportedPlatformNoticeVisible = false,
                 isExtractionPopupVisible = false,
                 extractionState = ExtractionUiState.Idle
             )
@@ -173,14 +190,27 @@ class MainViewModel(
         val prefs = uiState.value.preferences
         val raw = clipboardText?.trim().orEmpty()
         if (raw.isBlank()) {
-            if (forcePaste) showMsg(if (prefs.language == AppLanguage.ARABIC) "الحافظة فارغة حالياً" else "Clipboard is empty")
+            if (forcePaste) showMsg(if (prefs.language.isArabic) "الحافظة فارغة حالياً" else "Clipboard is empty")
+            return
+        }
+
+        val youtubeUrl = ClipboardUrlValidator.extractYouTubeUrl(raw)
+        if (youtubeUrl != null) {
+            val key = ClipboardUrlValidator.canonicalKey(youtubeUrl)
+            if (forcePaste) {
+                rememberNotifiedClipboardKey(key)
+                showUnsupportedPlatformNotice(urlInput = youtubeUrl)
+            } else if (key !in notifiedClipboardKeys) {
+                rememberNotifiedClipboardKey(key)
+                showUnsupportedPlatformNotice()
+            }
             return
         }
 
         if (forcePaste) {
             val url = ClipboardUrlValidator.extractFirstValidUrl(raw, allowSchemeLessSupported = true)
             if (url == null) {
-                showMsg(if (prefs.language == AppLanguage.ARABIC) "لا يوجد رابط صالح في الحافظة" else "No valid URL in clipboard")
+                showMsg(if (prefs.language.isArabic) "لا يوجد رابط صالح في الحافظة" else "No valid URL in clipboard")
                 return
             }
             rememberNotifiedClipboardKey(ClipboardUrlValidator.canonicalKey(url))
@@ -197,7 +227,7 @@ class MainViewModel(
         }
 
         rememberNotifiedClipboardKey(validated.canonicalKey)
-        val label = ClipboardUrlValidator.notificationMessage(prefs.language == AppLanguage.ARABIC)
+        val label = ClipboardUrlValidator.notificationMessage(prefs.language.isArabic)
         controls.update {
             it.copy(
                 detectedClipboardLink = DetectedClipboardLink(url = validated.url, platform = validated.platform),
@@ -220,6 +250,10 @@ class MainViewModel(
 
     fun acceptDetectedClipboardLink() {
         val detected = controls.value.detectedClipboardLink ?: return
+        if (detected.platform == SocialPlatform.YOUTUBE || !detected.platform.isDownloadSupported) {
+            showUnsupportedPlatformNotice(urlInput = detected.url)
+            return
+        }
         controls.update {
             it.copy(detectedClipboardLink = null, urlInput = detected.url)
         }
@@ -230,9 +264,34 @@ class MainViewModel(
         controls.update { it.copy(detectedClipboardLink = null) }
     }
 
+    fun dismissUnsupportedPlatformNotice() {
+        controls.update { it.copy(isUnsupportedPlatformNoticeVisible = false) }
+    }
+
+    private fun showUnsupportedPlatformNotice(urlInput: String? = null) {
+        cancelActiveAnalysis()
+        controls.update {
+            it.copy(
+                urlInput = urlInput ?: it.urlInput,
+                detectedClipboardLink = null,
+                isExtractionPopupVisible = false,
+                extractionState = ExtractionUiState.Idle,
+                isUnsupportedPlatformNoticeVisible = true,
+                snackbarMessage = null,
+                protectionScanStage = ProtectionScanStage.IDLE,
+                protectionScanProgress = 0f
+            )
+        }
+    }
+
     fun onShareIntentUrl(sharedText: String) {
         val trimmed = sharedText.trim()
         if (trimmed.isBlank()) return
+        if (ClipboardUrlValidator.extractYouTubeUrl(trimmed) != null) {
+            controls.update { it.copy(urlInput = trimmed) }
+            showUnsupportedPlatformNotice()
+            return
+        }
         ClipboardUrlValidator.extractFirstValidUrl(trimmed)?.let {
             rememberNotifiedClipboardKey(ClipboardUrlValidator.canonicalKey(it))
         }
@@ -240,7 +299,7 @@ class MainViewModel(
             it.copy(
                 detectedClipboardLink = null,
                 urlInput = trimmed,
-                snackbarMessage = if (uiState.value.preferences.language == AppLanguage.ARABIC) {
+                snackbarMessage = if (uiState.value.preferences.language.isArabic) {
                     "تم استلام الرابط، جاري الاستخراج..."
                 } else {
                     "Link received, extracting..."
@@ -267,10 +326,15 @@ class MainViewModel(
                 it.copy(
                     isExtractionPopupVisible = true,
                     extractionState = ExtractionUiState.Error(
-                        if (prefs.language == AppLanguage.ARABIC) "يرجى إدخال أو لصق الرابط أولاً." else "Please paste a URL first."
+                        if (prefs.language.isArabic) "يرجى إدخال أو لصق الرابط أولاً." else "Please paste a URL first."
                     )
                 )
             }
+            return
+        }
+
+        if (ClipboardUrlValidator.extractYouTubeUrl(raw) != null) {
+            showUnsupportedPlatformNotice()
             return
         }
 
@@ -287,13 +351,13 @@ class MainViewModel(
                 )
             }
             when (
-                val result = repository.extractAndProtectVideo(
-                    rawInput = raw,
-                    forceRefresh = forceRefresh,
-                    onStageUpdate = { stage ->
+                val result = extractionRunner(
+                    raw,
+                    forceRefresh,
+                    { stage ->
                         controls.update { it.copy(protectionScanStage = stage) }
                     },
-                    onProgress = { progress ->
+                    { progress ->
                         controls.update {
                             val clamped = progress.coerceIn(0f, 1f)
                             it.copy(protectionScanProgress = maxOf(it.protectionScanProgress, clamped))
@@ -436,7 +500,7 @@ class MainViewModel(
         val format = ready.video.formats.firstOrNull { it.id == ready.selectedFormatId }
         if (format == null) {
             showMsg(
-                if (uiState.value.preferences.language == AppLanguage.ARABIC) {
+                if (uiState.value.preferences.language.isArabic) {
                     "الدقة المختارة غير متاحة لهذا الفيديو."
                 } else {
                     "The selected quality is unavailable for this video."
@@ -473,7 +537,7 @@ class MainViewModel(
                     }
                 } else {
                     repository.enqueueDownload(ready.video, format, ready.customFileName, ready.customFolder)
-                    showMsg(if (uiState.value.preferences.language == AppLanguage.ARABIC) "تمت إضافة التحميل إلى القائمة" else "Download added to queue")
+                    showMsg(if (uiState.value.preferences.language.isArabic) "تمت إضافة التحميل إلى القائمة" else "Download added to queue")
                 }
             } catch (blocked: DownloadRepository.ContentBlockedException) {
                 handleBlockedReport(blocked.report, ready.video.sourceUrl)
@@ -529,9 +593,9 @@ class MainViewModel(
                     )
                     showMsg(
                         if (id != null) {
-                            if (uiState.value.preferences.language == AppLanguage.ARABIC) "بدأ تحميل الصوت فقط" else "Audio download started"
+                            if (uiState.value.preferences.language.isArabic) "بدأ تحميل الصوت فقط" else "Audio download started"
                         } else {
-                            if (uiState.value.preferences.language == AppLanguage.ARABIC) "لا يتوفر مسار صوتي لهذا الرابط" else "No audio track available"
+                            if (uiState.value.preferences.language.isArabic) "لا يتوفر مسار صوتي لهذا الرابط" else "No audio track available"
                         }
                     )
                 }
@@ -565,7 +629,7 @@ class MainViewModel(
             try {
                 repository.enqueueCarouselItems(ready.video, selected, ready.customFolder)
                 showMsg(
-                    if (uiState.value.preferences.language == AppLanguage.ARABIC) {
+                    if (uiState.value.preferences.language.isArabic) {
                         "تمت جدولة تحميل ${selected.size} عناصر"
                     } else {
                         "Queued ${selected.size} items"
@@ -611,7 +675,7 @@ class MainViewModel(
                         }
                     }
                 }
-                val msg = if (prefs.language == AppLanguage.ARABIC) {
+                val msg = if (prefs.language.isArabic) {
                     if (blockedCount > 0) "تمت جدولة $count وحظر $blockedCount عناصر غير لائقة" else "تمت جدولة $count تحميلات"
                 } else {
                     if (blockedCount > 0) "Queued $count, blocked $blockedCount inappropriate items" else "Queued $count downloads"
@@ -644,7 +708,7 @@ class MainViewModel(
         viewModelScope.launch {
             try {
                 repository.enqueueDownload(video, fmt, video.title, prefs.saveSubfolder)
-                showMsg(if (prefs.language == AppLanguage.ARABIC) "تمت إضافة التحميل" else "Added to downloads")
+                showMsg(if (prefs.language.isArabic) "تمت إضافة التحميل" else "Added to downloads")
             } catch (blocked: DownloadRepository.ContentBlockedException) {
                 handleBlockedReport(blocked.report, video.sourceUrl)
             } finally {
@@ -850,7 +914,7 @@ class MainViewModel(
     fun moveSelectedPrivate(isPrivate: Boolean) {
         val ids = controls.value.selectedLibraryIds.toList()
         if (ids.isEmpty()) return
-        val isArabic = uiState.value.preferences.language == AppLanguage.ARABIC
+        val isArabic = uiState.value.preferences.language.isArabic
         if (!isPrivate && !controls.value.isVaultUnlocked) {
             showMsg(if (isArabic) "يرجى فتح المجلد الخاص أولاً" else "Please unlock Private Vault first")
             return
@@ -889,7 +953,7 @@ class MainViewModel(
     }
 
     fun moveRecordPrivate(record: DownloadRecordEntity, isPrivate: Boolean) {
-        val isArabic = uiState.value.preferences.language == AppLanguage.ARABIC
+        val isArabic = uiState.value.preferences.language.isArabic
         if (!isPrivate && !controls.value.isVaultUnlocked) {
             showMsg(if (isArabic) "يرجى فتح المجلد الخاص أولاً" else "Please unlock Private Vault first")
             return
@@ -951,17 +1015,17 @@ class MainViewModel(
         viewModelScope.launch {
             if (!record.isTrashed && record.downloadStatus == com.example.data.local.DownloadStatus.COMPLETED) {
                 repository.moveToTrash(listOf(record.id))
-                showMsg(if (uiState.value.preferences.language == AppLanguage.ARABIC) "تم النقل إلى سلة المحذوفات" else "Moved to Trash")
+                showMsg(if (uiState.value.preferences.language.isArabic) "تم النقل إلى سلة المحذوفات" else "Moved to Trash")
             } else {
                 repository.deleteRecord(record, deleteLocalFile = true)
-                showMsg(if (uiState.value.preferences.language == AppLanguage.ARABIC) "تم الحذف نهائياً" else "Deleted permanently")
+                showMsg(if (uiState.value.preferences.language.isArabic) "تم الحذف نهائياً" else "Deleted permanently")
             }
         }
     }
 
     fun openPreview(record: DownloadRecordEntity) {
         if (record.isPrivate && !controls.value.isVaultUnlocked) {
-            val isArabic = uiState.value.preferences.language == AppLanguage.ARABIC
+            val isArabic = uiState.value.preferences.language.isArabic
             showMsg(if (isArabic) "المجلد الخاص مقفل. تحقق بالرمز أو البصمة أولاً." else "Secure Folder is locked. Authenticate first.")
             return
         }
@@ -977,7 +1041,7 @@ class MainViewModel(
 
     fun openPreviewWithPlaylist(record: DownloadRecordEntity, playlist: List<DownloadRecordEntity>) {
         if (record.isPrivate && !controls.value.isVaultUnlocked) {
-            val isArabic = uiState.value.preferences.language == AppLanguage.ARABIC
+            val isArabic = uiState.value.preferences.language.isArabic
             showMsg(if (isArabic) "المجلد الخاص مقفل. تحقق بالرمز أو البصمة أولاً." else "Secure Folder is locked. Authenticate first.")
             return
         }
@@ -1048,7 +1112,7 @@ class MainViewModel(
     fun clearLibraryHistory() {
         viewModelScope.launch {
             repository.clearHistory()
-            showMsg(if (uiState.value.preferences.language == AppLanguage.ARABIC) "تم مسح السجل" else "History cleared")
+            showMsg(if (uiState.value.preferences.language.isArabic) "تم مسح السجل" else "History cleared")
         }
     }
 
@@ -1070,12 +1134,12 @@ class MainViewModel(
     fun setSaveSubfolder(folder: String) = viewModelScope.launch { preferencesRepository.setSaveSubfolder(folder) }
     fun setDownloadTreeFolder(treeUri: String, folderName: String, displayPath: String) = viewModelScope.launch {
         preferencesRepository.setDownloadTreeFolder(treeUri, folderName, displayPath)
-        val isArabic = uiState.value.preferences.language == AppLanguage.ARABIC
+        val isArabic = uiState.value.preferences.language.isArabic
         showMsg(if (isArabic) "تم تحديد مجلد التحميل: $folderName" else "Download folder updated: $folderName")
     }
     fun resetDownloadFolder() = viewModelScope.launch {
         preferencesRepository.resetDownloadFolderToDefault()
-        val isArabic = uiState.value.preferences.language == AppLanguage.ARABIC
+        val isArabic = uiState.value.preferences.language.isArabic
         showMsg(if (isArabic) "تمت استعادة مجلد التحميل الافتراضي" else "Reset to default download folder")
     }
     fun setMaxConcurrentDownloads(count: Int) = viewModelScope.launch { preferencesRepository.setMaxConcurrentDownloads(count) }
@@ -1098,14 +1162,14 @@ class MainViewModel(
     fun addCustomBlockedDomain(domain: String) {
         viewModelScope.launch {
             preferencesRepository.addCustomBlockedDomain(domain)
-            val isArabic = uiState.value.preferences.language == AppLanguage.ARABIC
+            val isArabic = uiState.value.preferences.language.isArabic
             showMsg(if (isArabic) "تمت إضافة النطاق إلى قائمة الحظر" else "Domain added to blocklist")
         }
     }
 
     fun refreshAdultBlocklist() {
         val prefs = uiState.value.preferences
-        val isArabic = prefs.language == AppLanguage.ARABIC
+        val isArabic = prefs.language.isArabic
         viewModelScope.launch {
             controls.update { it.copy(isRefreshingBlocklist = true, blocklistSyncMessage = null) }
             val result = adultDomainDatabase.refreshFromRemoteFeed(

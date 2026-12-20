@@ -12,12 +12,26 @@ import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import java.security.MessageDigest
+import java.util.Locale
 
 private val Context.safiDataStore: DataStore<Preferences> by preferencesDataStore(name = "safi_prefs")
 
 enum class AppLanguage(val arabicLabel: String, val englishLabel: String) {
+    SYSTEM("تلقائي (لغة الجهاز)", "Automatic (device language)"),
     ARABIC("العربية", "Arabic"),
-    ENGLISH("English", "English")
+    ENGLISH("English", "English");
+
+    val isArabic: Boolean
+        get() = when (this) {
+            SYSTEM -> Locale.getDefault().language.startsWith("ar", ignoreCase = true)
+            ARABIC -> true
+            ENGLISH -> false
+        }
+
+    fun resolve(systemLocale: Locale): AppLanguage = when (this) {
+        SYSTEM -> if (systemLocale.language.startsWith("ar", ignoreCase = true)) ARABIC else ENGLISH
+        ARABIC, ENGLISH -> this
+    }
 }
 
 enum class PreferredQuality(val arabicLabel: String, val englishLabel: String) {
@@ -39,7 +53,7 @@ enum class AppThemeMode(
 }
 
 data class UserPreferences(
-    val language: AppLanguage = AppLanguage.ARABIC,
+    val language: AppLanguage = AppLanguage.SYSTEM,
     val themeMode: AppThemeMode = AppThemeMode.SYSTEM,
     val preferredQuality: PreferredQuality = PreferredQuality.AUTO_BEST,
     val preferredMaxSizeMb: Int = 0, // 0 = no size limit
@@ -115,7 +129,7 @@ class PreferencesRepository(private val context: Context) {
     val preferencesFlow: Flow<UserPreferences> = context.safiDataStore.data.map { prefs ->
         val language = prefs[Keys.LANGUAGE]
             ?.let { name -> AppLanguage.entries.firstOrNull { it.name == name } }
-            ?: AppLanguage.ARABIC
+            ?: AppLanguage.SYSTEM
         val theme = prefs[Keys.THEME_MODE]
             ?.let { name -> AppThemeMode.entries.firstOrNull { it.name == name } }
             ?: AppThemeMode.SYSTEM

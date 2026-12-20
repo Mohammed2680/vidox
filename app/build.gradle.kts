@@ -16,8 +16,8 @@ android {
     applicationId = "com.vidox.android"
     minSdk = 25
     targetSdk = 37
-    versionCode = 12
-    versionName = "12.0"
+    versionCode = 1002
+    versionName = "1.0.2"
 
     // Configurable AdMob settings (override in gradle.properties or environment variables after Play launch).
     // Defaults keep ads disabled (ADMOB_ENABLED=false) and test mode active (ADMOB_TEST_MODE=true)
@@ -64,7 +64,7 @@ android {
       val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
       storeFile = file(keystorePath)
       storePassword = System.getenv("STORE_PASSWORD")
-      keyAlias = "upload"
+      keyAlias = System.getenv("KEY_ALIAS") ?: "upload"
       keyPassword = System.getenv("KEY_PASSWORD")
     }
     create("debugConfig") {
@@ -78,7 +78,7 @@ android {
   buildTypes {
     release {
       isCrunchPngs = false
-      isMinifyEnabled = false
+      isMinifyEnabled = true
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.

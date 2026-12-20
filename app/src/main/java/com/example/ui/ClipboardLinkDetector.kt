@@ -24,6 +24,12 @@ object ClipboardUrlValidator {
 
     const val NOTIFICATION_ARABIC = "تم نسخ الرابط إلى حافظة VIDOX"
     const val NOTIFICATION_ENGLISH = "Link copied to VIDOX clipboard"
+    const val UNSUPPORTED_YOUTUBE_TITLE = "Unsupported Platform"
+    const val UNSUPPORTED_YOUTUBE_MESSAGE =
+        "VIDOX does not currently support YouTube links due to restrictions and policies imposed by the YouTube platform. Please use a link from one of the supported platforms."
+    const val UNSUPPORTED_YOUTUBE_TITLE_ARABIC = "❗منصة غير مدعومة"
+    const val UNSUPPORTED_YOUTUBE_MESSAGE_ARABIC =
+        "لا يدعم VIDOX حاليًا روابط يوتيوب بسبب القيود والسياسات التي تفرضها منصة يوتيوب. يُرجى استخدام رابط من إحدى المنصات المدعومة"
 
     private const val MAX_CLIPBOARD_LENGTH = 4096
 
@@ -51,6 +57,11 @@ object ClipboardUrlValidator {
         )
     }
 
+    private val YOUTUBE_SCHEMELESS_URL_REGEX = Regex(
+        pattern = """(?<![\w@./:-])(?:[a-z0-9-]+\.)*(?:youtube\.com|youtu\.be|youtube-nocookie\.com)(?![a-z0-9.-])(?::\d{1,5})?(?:/[^\s<>"'{}|\\^`\[\]]*|\?[^\s<>"'{}|\\^`\[\]]*)""",
+        option = RegexOption.IGNORE_CASE
+    )
+
     private val VALID_HOST_REGEX = Regex("""^[a-z0-9-]+(?:\.[a-z0-9-]+)+$""")
     private val VALID_TLD_REGEX = Regex("""^[a-z]{2,24}$""")
 
@@ -64,6 +75,37 @@ object ClipboardUrlValidator {
 
     fun notificationMessage(isArabic: Boolean): String {
         return if (isArabic) NOTIFICATION_ARABIC else NOTIFICATION_ENGLISH
+    }
+
+    fun unsupportedYoutubeTitle(isArabic: Boolean): String {
+        return if (isArabic) UNSUPPORTED_YOUTUBE_TITLE_ARABIC else UNSUPPORTED_YOUTUBE_TITLE
+    }
+
+    fun unsupportedYoutubeMessage(isArabic: Boolean): String {
+        return if (isArabic) UNSUPPORTED_YOUTUBE_MESSAGE_ARABIC else UNSUPPORTED_YOUTUBE_MESSAGE
+    }
+
+    /** Extracts a genuine YouTube URL without matching lookalike hosts. */
+    fun extractYouTubeUrl(input: String?): String? {
+        val raw = input?.trim().orEmpty()
+        if (raw.isEmpty() || raw.length > MAX_CLIPBOARD_LENGTH) return null
+
+        val candidates = sequence {
+            EXPLICIT_URL_REGEX.findAll(raw).forEach { yield(stripTrailingPunctuation(it.value)) }
+            YOUTUBE_SCHEMELESS_URL_REGEX.findAll(raw).forEach { yield(stripTrailingPunctuation(it.value)) }
+            if (!raw.any(Char::isWhitespace)) yield(stripTrailingPunctuation(raw))
+        }
+
+        for (candidateText in candidates) {
+            if (candidateText.isBlank()) continue
+            val candidate = if (candidateText.contains("://")) candidateText else "https://$candidateText"
+            if (parseAndValidateUri(candidate) != null &&
+                SocialPlatform.detectFromUrl(candidate) == SocialPlatform.YOUTUBE
+            ) {
+                return candidate
+            }
+        }
+        return null
     }
 
     /**

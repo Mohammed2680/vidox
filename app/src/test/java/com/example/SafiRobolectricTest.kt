@@ -1193,13 +1193,12 @@ class SafiRobolectricTest {
     }
 
     @Test
-    fun settingsScreen_rendersLanguageThemesPrivacyAndVidoxDirectory() {
+    fun settingsScreen_rendersLanguageChoicesThemesPrivacyAndVidoxDirectory() {
         composeTestRule.setContent {
             SafiTheme(themeMode = AppThemeMode.SYSTEM) {
                 SettingsScreen(
                     preferences = UserPreferences(),
                     records = emptyList(),
-                    onLanguageChange = {},
                     onThemeModeChange = {},
                     onPreferredQualityChange = {},
                     onMaxSizeMbChange = {},
@@ -1237,6 +1236,7 @@ class SafiRobolectricTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("lang_option_ARABIC").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithTag("lang_option_ENGLISH").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("lang_option_SYSTEM").assertDoesNotExist()
         composeTestRule.onNodeWithTag("theme_option_SYSTEM").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithTag("theme_option_LIGHT").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithTag("theme_option_DARK").performScrollTo().assertIsDisplayed()

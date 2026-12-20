@@ -11,6 +11,7 @@ import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
@@ -94,7 +95,7 @@ val SafiShapes = Shapes(
 @Composable
 fun SafiTheme(
     themeMode: AppThemeMode = AppThemeMode.SYSTEM,
-    language: AppLanguage = AppLanguage.ARABIC,
+    language: AppLanguage = AppLanguage.SYSTEM,
     useDynamicColor: Boolean = false,
     content: @Composable () -> Unit
 ) {
@@ -113,8 +114,10 @@ fun SafiTheme(
         else -> LightColorScheme
     }
 
-    val layoutDirection = if (language == AppLanguage.ARABIC) LayoutDirection.Rtl else LayoutDirection.Ltr
-    val strings = stringsFor(language)
+    val systemLocale = LocalConfiguration.current.locales.get(0)
+    val resolvedLanguage = language.resolve(systemLocale)
+    val layoutDirection = if (resolvedLanguage == AppLanguage.ARABIC) LayoutDirection.Rtl else LayoutDirection.Ltr
+    val strings = stringsFor(resolvedLanguage)
 
     CompositionLocalProvider(
         LocalLayoutDirection provides layoutDirection,

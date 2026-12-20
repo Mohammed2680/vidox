@@ -4,7 +4,6 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import com.example.data.local.AppLanguage
 import com.example.data.local.PreferencesRepository
 import com.example.data.whatsapp.WhatsAppSource
 import com.example.data.whatsapp.WhatsAppStatusItem
@@ -106,7 +105,7 @@ class WhatsAppStatusViewModel(
     private fun saveItems(targets: List<WhatsAppStatusItem>) {
         if (targets.isEmpty() || _state.value.isSaving) return
         viewModelScope.launch {
-            val isArabic = preferencesRepository.preferencesFlow.first().language == AppLanguage.ARABIC
+            val isArabic = preferencesRepository.preferencesFlow.first().language.isArabic
             _state.update { it.copy(isSaving = true) }
             val result = repository.saveStatuses(targets)
             _state.update { it.copy(isSaving = false, selectedIds = emptySet()) }
@@ -146,7 +145,7 @@ class WhatsAppStatusViewModel(
 
     fun deleteSaved(item: WhatsAppStatusItem) {
         viewModelScope.launch {
-            val isArabic = preferencesRepository.preferencesFlow.first().language == AppLanguage.ARABIC
+            val isArabic = preferencesRepository.preferencesFlow.first().language.isArabic
             val deleted = repository.deleteSavedStatus(item)
             val msg = if (deleted) {
                 if (isArabic) "تم حذف الحالة المحفوظة" else "Saved status deleted"

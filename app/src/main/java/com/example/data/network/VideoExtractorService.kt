@@ -304,6 +304,20 @@ class VideoExtractorService(
         extractionCache.clear()
     }
 
+    suspend fun refreshYouTubeStream(
+        sourceUrl: String,
+        excludedClients: Set<String> = emptySet()
+    ): ExtractionResult = withContext(Dispatchers.IO) {
+        val cleanUrl = extractFirstUrl(sourceUrl)
+            ?: return@withContext ExtractionResult.Error("رابط يوتيوب غير صالح.")
+        val result = youTubeExtractor.extract(cleanUrl, excludedClients = excludedClients)
+        if (result.isSuccess) {
+            ExtractionResult.Success(result.getOrThrow())
+        } else {
+            ExtractionResult.Error(result.exceptionOrNull()?.message ?: "تعذر تحديث رابط يوتيوب.")
+        }
+    }
+
     suspend fun extractBatch(
         urls: List<String>,
         cobaltBaseUrl: String = DEFAULT_COBALT_ENDPOINT

@@ -53,6 +53,17 @@ interface DownloadRecordDao {
     @Query("UPDATE download_records SET status = 'DOWNLOADING', errorMessage = NULL WHERE id = :id AND status = 'QUEUED'")
     suspend fun markDownloadingIfQueued(id: Long): Int
 
+    @Query(
+        "UPDATE download_records SET downloadUrl = :downloadUrl, audioDownloadUrl = :audioDownloadUrl, audioExtension = :audioExtension, requiresAudioMerge = :requiresAudioMerge WHERE id = :id"
+    )
+    suspend fun updateStreamUrls(
+        id: Long,
+        downloadUrl: String,
+        audioDownloadUrl: String?,
+        audioExtension: String?,
+        requiresAudioMerge: Boolean
+    )
+
     @Query("UPDATE download_records SET title = :newTitle WHERE id = :id")
     suspend fun rename(id: Long, newTitle: String)
 

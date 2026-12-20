@@ -22,6 +22,7 @@ import com.example.data.network.DownloadStorageHelper
 import com.example.data.network.MediaDownloader
 import com.example.data.network.SecureVaultHelper
 import com.example.data.network.VideoExtractorService
+import com.example.data.network.extractors.YouTubeExtractor
 import com.example.data.worker.MediaDownloadWorker
 import com.example.domain.model.ActiveDownloadState
 import com.example.domain.model.AudioDownloadOption
@@ -657,52 +658,66 @@ class DownloadRepository(
                 title = record.title,
                 author = record.author
             )
-            val success = mediaDownloader.downloadMedia(
-                recordId = record.id,
-                url = record.downloadUrl,
-                fileNamePrefix = record.title,
-                extension = record.extension,
-                mediaType = record.resolvedMediaType,
-                folderName = record.folderName,
-                customTreeUri = prefs.downloadTreeUri,
-                extractAudioFromVideo = record.extractAudioFromVideo,
-                existingPartialPath = record.partialFilePath,
-                requiresAudioMerge = record.requiresAudioMerge,
-                audioUrl = record.audioDownloadUrl,
-                audioExtension = record.audioExtension,
-                onProgress = { downloaded, total, speed, eta, partialPath ->
-                    val fraction = if (total > 0L) {
-                        (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f)
-                    } else -1f
-
-                    _activeDownloads.update { current ->
-                        val existing = current[record.id] ?: return@update current
-                        current + (
-                            record.id to existing.copy(
-                                progressFraction = fraction,
-                                downloadedBytes = downloaded,
-                                totalBytes = total,
-                                speedBytesPerSec = speed,
-                                etaSeconds = eta
-                            )
-                        )
-                    }
-
-                    val now = System.currentTimeMillis()
-                    if (now - lastDbSyncMs >= 750L) {
-                        lastDbSyncMs = now
-                        dao.updateProgressState(
-                            id = record.id,
-                            status = DownloadStatus.DOWNLOADING.name,
-                            downloadedBytes = downloaded,
-                            totalBytes = total.coerceAtLeast(downloaded),
-                            partialFilePath = partialPath,
-                            errorMessage = null
-                        )
-                        onForegroundUpdate(if (fraction >= 0f) (fraction * 100).toInt() else -1)
-                    }
+            val success = try {
+                executeDownloadAttempt(
+                    record = record,
+                    prefs = prefs,
+                    downloadUrl = record.downloadUrl,
+                    audioDownloadUrl = record.audioDownloadUrl,
+                    audioExtension = record.audioExtension,
+                    requiresAudioMerge = record.requiresAudioMerge,
+                    existingPartialPath = record.partialFilePath,
+                    onLastSyncUpdate = { lastDbSyncMs = it },
+                    getLastSyncMs = { lastDbSyncMs },
+                    onForegroundUpdate = onForegroundUpdate
+                )
+            } catch (e: Exception) {
+                val is403 = e.message?.contains("(403)") == true
+                val isYouTube = record.platform == SocialPlatform.YOUTUBE ||
+                    YouTubeExtractor.isYouTubeStreamUrl(record.downloadUrl)
+                if (!is403 || !isYouTube || e is CancellationException) {
+                    throw e
                 }
-            )
+                val refreshed = refreshYouTubeFormatForRetry(record) ?: throw e
+                assertAllowedForDownload(
+                    sourceUrl = record.sourceUrl,
+                    downloadUrl = refreshed.downloadUrl,
+                    title = record.title,
+                    author = record.author
+                )
+                mediaDownloader.deletePartialFile(record.partialFilePath)
+                dao.updateStreamUrls(
+                    id = record.id,
+                    downloadUrl = refreshed.downloadUrl,
+                    audioDownloadUrl = refreshed.audioDownloadUrl,
+                    audioExtension = refreshed.audioExtension,
+                    requiresAudioMerge = refreshed.requiresAudioMerge
+                )
+                _activeDownloads.update { current ->
+                    val existing = current[record.id] ?: return@update current
+                    current + (
+                        record.id to existing.copy(
+                            progressFraction = 0f,
+                            downloadedBytes = 0L,
+                            speedBytesPerSec = 0L,
+                            etaSeconds = null
+                        )
+                    )
+                }
+                lastDbSyncMs = 0L
+                executeDownloadAttempt(
+                    record = record,
+                    prefs = prefs,
+                    downloadUrl = refreshed.downloadUrl,
+                    audioDownloadUrl = refreshed.audioDownloadUrl,
+                    audioExtension = refreshed.audioExtension,
+                    requiresAudioMerge = refreshed.requiresAudioMerge,
+                    existingPartialPath = null,
+                    onLastSyncUpdate = { lastDbSyncMs = it },
+                    getLastSyncMs = { lastDbSyncMs },
+                    onForegroundUpdate = onForegroundUpdate
+                )
+            }
 
             dao.updateCompletion(
                 id = record.id,
@@ -747,6 +762,85 @@ class DownloadRepository(
             _activeDownloads.update { it - record.id }
             scheduleQueuedDownloads()
         }
+    }
+
+    private suspend fun executeDownloadAttempt(
+        record: DownloadRecordEntity,
+        prefs: UserPreferences,
+        downloadUrl: String,
+        audioDownloadUrl: String?,
+        audioExtension: String?,
+        requiresAudioMerge: Boolean,
+        existingPartialPath: String?,
+        getLastSyncMs: () -> Long,
+        onLastSyncUpdate: (Long) -> Unit,
+        onForegroundUpdate: suspend (Int) -> Unit
+    ): MediaDownloader.DownloadSuccess {
+        return mediaDownloader.downloadMedia(
+            recordId = record.id,
+            url = downloadUrl,
+            fileNamePrefix = record.title,
+            extension = record.extension,
+            mediaType = record.resolvedMediaType,
+            folderName = record.folderName,
+            customTreeUri = prefs.downloadTreeUri,
+            extractAudioFromVideo = record.extractAudioFromVideo,
+            existingPartialPath = existingPartialPath,
+            requiresAudioMerge = requiresAudioMerge,
+            audioUrl = audioDownloadUrl,
+            audioExtension = audioExtension,
+            onProgress = { downloaded, total, speed, eta, partialPath ->
+                val fraction = if (total > 0L) {
+                    (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+                } else -1f
+
+                _activeDownloads.update { current ->
+                    val existing = current[record.id] ?: return@update current
+                    current + (
+                        record.id to existing.copy(
+                            progressFraction = fraction,
+                            downloadedBytes = downloaded,
+                            totalBytes = total,
+                            speedBytesPerSec = speed,
+                            etaSeconds = eta
+                        )
+                    )
+                }
+
+                val now = System.currentTimeMillis()
+                if (now - getLastSyncMs() >= 750L) {
+                    onLastSyncUpdate(now)
+                    dao.updateProgressState(
+                        id = record.id,
+                        status = DownloadStatus.DOWNLOADING.name,
+                        downloadedBytes = downloaded,
+                        totalBytes = total.coerceAtLeast(downloaded),
+                        partialFilePath = partialPath,
+                        errorMessage = null
+                    )
+                    onForegroundUpdate(if (fraction >= 0f) (fraction * 100).toInt() else -1)
+                }
+            }
+        )
+    }
+
+    private suspend fun refreshYouTubeFormatForRetry(
+        record: DownloadRecordEntity
+    ): MediaFormatOption? {
+        val failedClient = YouTubeExtractor.extractClientParamFromStreamUrl(record.downloadUrl)
+        val excluded = setOfNotNull(failedClient)
+        var refreshResult = extractorService.refreshYouTubeStream(
+            sourceUrl = record.sourceUrl,
+            excludedClients = excluded
+        )
+        if (refreshResult !is VideoExtractorService.ExtractionResult.Success && excluded.isNotEmpty()) {
+            refreshResult = extractorService.refreshYouTubeStream(
+                sourceUrl = record.sourceUrl,
+                excludedClients = emptySet()
+            )
+        }
+        val video = (refreshResult as? VideoExtractorService.ExtractionResult.Success)?.video ?: return null
+        return selectMatchingRefreshedFormat(record, video.formats)
     }
 
     fun pauseDownload(recordId: Long) {
@@ -918,5 +1012,35 @@ class DownloadRepository(
 
     companion object {
         private const val EXTRACTED_M4A_BADGE = "M4A"
+
+        internal fun selectMatchingRefreshedFormat(
+            record: DownloadRecordEntity,
+            formats: List<MediaFormatOption>
+        ): MediaFormatOption? {
+            if (formats.isEmpty()) return null
+            val sameKind = formats.filter { it.isAudioOnly == record.isAudioOnly }
+            val candidates = sameKind.ifEmpty { formats }
+
+            val heightRegex = Regex("""(\d{3,4})p""", RegexOption.IGNORE_CASE)
+            val targetHeight = record.targetResolutionHeight
+                ?: heightRegex.find(record.qualityBadge)?.groupValues?.getOrNull(1)?.toIntOrNull()
+
+            return candidates.minByOrNull { option ->
+                val extPenalty = if (option.extension.equals(record.extension, ignoreCase = true)) 0 else 1000
+                val mergePenalty = if (!record.isAudioOnly && option.requiresAudioMerge != record.requiresAudioMerge) {
+                    100
+                } else {
+                    0
+                }
+                val heightPenalty = if (!record.isAudioOnly && targetHeight != null) {
+                    val optH = option.height
+                        ?: heightRegex.find(option.qualityBadge)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                    if (optH != null) kotlin.math.abs(optH - targetHeight) else 500
+                } else {
+                    0
+                }
+                extPenalty + mergePenalty + heightPenalty
+            }
+        }
     }
 }

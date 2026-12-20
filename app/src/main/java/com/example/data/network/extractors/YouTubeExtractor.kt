@@ -25,16 +25,19 @@ import kotlin.coroutines.resumeWithException
 
 class YouTubeExtractor(private val client: OkHttpClient) {
 
-    suspend fun extract(url: String): Result<ExtractedVideo> {
+    suspend fun extract(
+        url: String,
+        excludedClients: Set<String> = emptySet()
+    ): Result<ExtractedVideo> {
         val videoId = extractVideoId(url)
             ?: return Result.failure(IllegalArgumentException("تعذر قراءة معرّف فيديو يوتيوب من الرابط."))
 
-        val primaryClients = listOf(
+        val allPrimaryClients = listOf(
             InnerTubeClient(
                 name = "ANDROID_VR",
                 clientNameId = "28",
-                version = "1.71.26",
-                userAgent = "com.google.android.apps.youtube.vr.oculus/1.71.26 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+                version = ANDROID_VR_VERSION,
+                userAgent = ANDROID_VR_UA,
                 extraContext = mapOf(
                     "deviceMake" to "Oculus",
                     "deviceModel" to "Quest 3",
@@ -46,8 +49,8 @@ class YouTubeExtractor(private val client: OkHttpClient) {
             InnerTubeClient(
                 name = "IOS",
                 clientNameId = "5",
-                version = "21.26.4",
-                userAgent = "com.google.ios.youtube/21.26.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+                version = IOS_VERSION,
+                userAgent = IOS_UA,
                 extraContext = mapOf(
                     "deviceMake" to "Apple",
                     "deviceModel" to "iPhone16,2",
@@ -56,12 +59,12 @@ class YouTubeExtractor(private val client: OkHttpClient) {
                 )
             )
         )
-        val fallbackClients = listOf(
+        val allFallbackClients = listOf(
             InnerTubeClient(
                 name = "ANDROID",
                 clientNameId = "3",
-                version = "21.26.364",
-                userAgent = "com.google.android.youtube/21.26.364 (Linux; U; Android 11) gzip",
+                version = ANDROID_VERSION,
+                userAgent = ANDROID_UA,
                 extraContext = mapOf(
                     "osName" to "Android",
                     "osVersion" to "11",
@@ -71,8 +74,8 @@ class YouTubeExtractor(private val client: OkHttpClient) {
             InnerTubeClient(
                 name = "ANDROID_VR",
                 clientNameId = "28",
-                version = "1.65.10",
-                userAgent = "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+                version = ANDROID_VR_LEGACY_VERSION,
+                userAgent = ANDROID_VR_LEGACY_UA,
                 extraContext = mapOf(
                     "deviceMake" to "Oculus",
                     "deviceModel" to "Quest 3",
@@ -83,41 +86,49 @@ class YouTubeExtractor(private val client: OkHttpClient) {
             )
         )
 
+        val excludedUpper = excludedClients.map { it.uppercase() }.toSet()
+        val primaryClients = allPrimaryClients.filterNot { it.name.uppercase() in excludedUpper }
+        val fallbackClients = allFallbackClients.filterNot { it.name.uppercase() in excludedUpper }
+
         var lastError = "تعذر استخراج فيديو يوتيوب."
         var bestFallback: ExtractedVideo? = null
 
-        val primaryWinner: ExtractedVideo? = coroutineScope {
-            val channel = Channel<Result<ExtractedVideo>>(capacity = Channel.UNLIMITED)
-            val jobs = primaryClients.map { cfg ->
-                launch {
-                    val result = tryInnerTubeClient(url, videoId, cfg)
-                    channel.trySend(result)
+        val primaryWinner: ExtractedVideo? = if (primaryClients.isEmpty()) {
+            null
+        } else {
+            coroutineScope {
+                val channel = Channel<Result<ExtractedVideo>>(capacity = Channel.UNLIMITED)
+                val jobs = primaryClients.map { cfg ->
+                    launch {
+                        val result = tryInnerTubeClient(url, videoId, cfg)
+                        channel.trySend(result)
+                    }
                 }
-            }
 
-            var winner: ExtractedVideo? = null
-            repeat(primaryClients.size) {
-                val attempt = channel.receive()
-                if (attempt.isSuccess) {
-                    val candidate = attempt.getOrThrow()
-                    if (isStrongCandidate(candidate)) {
-                        winner = candidate
-                        jobs.forEach { it.cancel() }
-                        channel.close()
-                        return@coroutineScope winner
+                var winner: ExtractedVideo? = null
+                repeat(primaryClients.size) {
+                    val attempt = channel.receive()
+                    if (attempt.isSuccess) {
+                        val candidate = attempt.getOrThrow()
+                        if (isStrongCandidate(candidate)) {
+                            winner = candidate
+                            jobs.forEach { it.cancel() }
+                            channel.close()
+                            return@coroutineScope winner
+                        }
+                        val currentBest = bestFallback
+                        if (currentBest == null ||
+                            candidate.formats.count { !it.isAudioOnly } > currentBest.formats.count { !it.isAudioOnly }
+                        ) {
+                            bestFallback = candidate
+                        }
+                    } else {
+                        lastError = attempt.exceptionOrNull()?.message ?: lastError
                     }
-                    val currentBest = bestFallback
-                    if (currentBest == null ||
-                        candidate.formats.count { !it.isAudioOnly } > currentBest.formats.count { !it.isAudioOnly }
-                    ) {
-                        bestFallback = candidate
-                    }
-                } else {
-                    lastError = attempt.exceptionOrNull()?.message ?: lastError
                 }
+                channel.close()
+                winner
             }
-            channel.close()
-            winner
         }
 
         if (primaryWinner != null) {
@@ -643,4 +654,79 @@ class YouTubeExtractor(private val client: OkHttpClient) {
         val extraContext: Map<String, Any>,
         val sendOriginHeader: Boolean = false
     )
+
+    companion object {
+        const val ANDROID_VR_VERSION = "1.71.26"
+        const val ANDROID_VR_LEGACY_VERSION = "1.65.10"
+        const val IOS_VERSION = "21.26.4"
+        const val ANDROID_VERSION = "21.26.364"
+
+        const val ANDROID_VR_UA =
+            "com.google.android.apps.youtube.vr.oculus/$ANDROID_VR_VERSION (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+        const val ANDROID_VR_LEGACY_UA =
+            "com.google.android.apps.youtube.vr.oculus/$ANDROID_VR_LEGACY_VERSION (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+        const val IOS_UA =
+            "com.google.ios.youtube/$IOS_VERSION (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)"
+        const val ANDROID_UA =
+            "com.google.android.youtube/$ANDROID_VERSION (Linux; U; Android 11) gzip"
+        const val DESKTOP_UA =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36"
+        const val TV_UA =
+            "Mozilla/5.0 (SMART-TV; Linux; Tizen 6.5) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/5.0 TV Safari/537.36"
+
+        fun isYouTubeStreamUrl(url: String): Boolean {
+            return try {
+                val host = java.net.URI(url.trim()).host?.lowercase().orEmpty()
+                host.endsWith("googlevideo.com") || host.endsWith("youtube.com")
+            } catch (_: Exception) {
+                url.contains("googlevideo.com", ignoreCase = true)
+            }
+        }
+
+        fun extractClientParamFromStreamUrl(url: String): String? {
+            return Regex("""[?&]c=([A-Za-z0-9_]+)""", RegexOption.IGNORE_CASE)
+                .find(url)
+                ?.groupValues
+                ?.getOrNull(1)
+                ?.uppercase()
+        }
+
+        fun downloadHeadersForUrl(streamUrl: String): Map<String, String> {
+            return when (extractClientParamFromStreamUrl(streamUrl)) {
+                "ANDROID_VR" -> mapOf("User-Agent" to ANDROID_VR_UA)
+                "IOS" -> mapOf("User-Agent" to IOS_UA)
+                "ANDROID" -> mapOf("User-Agent" to ANDROID_UA)
+                "WEB", "MWEB", "WEB_EMBEDDED_PLAYER", "WEB_CREATOR" -> mapOf(
+                    "User-Agent" to DESKTOP_UA,
+                    "Origin" to "https://www.youtube.com",
+                    "Referer" to "https://www.youtube.com/"
+                )
+                "TVHTML5", "TVHTML5_SIMPLY_EMBEDDED_PLAYER" -> mapOf(
+                    "User-Agent" to TV_UA,
+                    "Origin" to "https://www.youtube.com",
+                    "Referer" to "https://www.youtube.com/"
+                )
+                else -> mapOf("User-Agent" to ANDROID_VR_UA)
+            }
+        }
+
+        fun alternateDownloadHeadersForUrl(streamUrl: String): List<Map<String, String>> {
+            val client = extractClientParamFromStreamUrl(streamUrl)
+            return buildList {
+                if (client != "ANDROID") {
+                    add(mapOf("User-Agent" to ANDROID_UA))
+                }
+                if (client != "IOS") {
+                    add(mapOf("User-Agent" to IOS_UA))
+                }
+                add(
+                    mapOf(
+                        "User-Agent" to DESKTOP_UA,
+                        "Origin" to "https://www.youtube.com",
+                        "Referer" to "https://www.youtube.com/"
+                    )
+                )
+            }
+        }
+    }
 }

@@ -1,6 +1,7 @@
 package com.example.data.network
 
 import android.content.Context
+import com.example.data.network.extractors.YouTubeExtractor
 import com.example.domain.model.MediaType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -9,6 +10,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -75,16 +77,6 @@ class MediaDownloader(
 
         var existingBytes = if (partFile.exists()) partFile.length() else 0L
 
-        val requestBuilder = Request.Builder()
-            .url(url)
-            .header("User-Agent", MOBILE_UA)
-        if (existingBytes > 0L) {
-            requestBuilder.header("Range", "bytes=$existingBytes-")
-        }
-
-        val call = client.newCall(requestBuilder.build())
-        activeCalls[recordId] = call
-
         var outputTarget: DownloadStorageHelper.OutputTarget? = null
         var tempAudioFile: File? = null
         var tempMergeVideoAudioFile: File? = null
@@ -92,7 +84,7 @@ class MediaDownloader(
 
         try {
             var totalBytes = 0L
-            call.execute().use { response ->
+            executeWithDownloadHeaders(recordId, url, existingBytes).use { response ->
                 if (!response.isSuccessful && response.code != 206) {
                     if (response.code == 416 && partFile.exists() && partFile.length() > 0L) {
                         existingBytes = partFile.length()
@@ -287,15 +279,62 @@ class MediaDownloader(
         }
     }
 
+    internal fun executeWithDownloadHeaders(
+        recordId: Long,
+        url: String,
+        existingBytes: Long
+    ): Response {
+        val isYtStream = YouTubeExtractor.isYouTubeStreamUrl(url)
+        val attempts: List<Pair<Map<String, String>, Boolean>> = if (isYtStream) {
+            val primary = YouTubeExtractor.downloadHeadersForUrl(url)
+            buildList {
+                // 1. Exact matching InnerTube client headers + Range (including bytes=0-)
+                add(primary to true)
+                // 2. Fresh download fallback: same client headers without Range header
+                if (existingBytes == 0L) {
+                    add(primary to false)
+                }
+                // 3. Alternate YouTube client header profiles if googlevideo returns 403
+                YouTubeExtractor.alternateDownloadHeadersForUrl(url).forEach { altHeaders ->
+                    add(altHeaders to (existingBytes > 0L))
+                }
+            }
+        } else {
+            listOf(mapOf("User-Agent" to MOBILE_UA) to (existingBytes > 0L))
+        }
+
+        var lastResponse: Response? = null
+        for ((index, attempt) in attempts.withIndex()) {
+            if (pauseRequested.contains(recordId) || cancelRequested.contains(recordId)) {
+                lastResponse?.close()
+                throw CancellationException("Cancelled by user")
+            }
+            val (headers, sendRange) = attempt
+            val reqBuilder = Request.Builder().url(url)
+            headers.forEach { (k, v) -> reqBuilder.header(k, v) }
+            reqBuilder.header("Accept", "*/*")
+            if (isYtStream) {
+                reqBuilder.header("Accept-Encoding", "identity")
+            }
+            if (sendRange) {
+                reqBuilder.header("Range", "bytes=$existingBytes-")
+            }
+
+            val call = client.newCall(reqBuilder.build())
+            activeCalls[recordId] = call
+            val response = call.execute()
+            if (response.isSuccessful || response.code == 206 || response.code != 403 || index == attempts.lastIndex) {
+                return response
+            }
+            lastResponse = response
+            response.close()
+        }
+        return lastResponse ?: throw IllegalStateException("تعذر تحميل الملف")
+    }
+
     private suspend fun downloadAuxiliaryStream(recordId: Long, url: String, targetFile: File) {
-        val request = Request.Builder()
-            .url(url)
-            .header("User-Agent", MOBILE_UA)
-            .build()
-        val call = client.newCall(request)
-        activeCalls[recordId] = call
-        call.execute().use { response ->
-            if (!response.isSuccessful) {
+        executeWithDownloadHeaders(recordId, url, existingBytes = 0L).use { response ->
+            if (!response.isSuccessful && response.code != 206) {
                 throw IllegalStateException("تعذر تحميل مسار الصوت المرافق (${response.code}).")
             }
             val body = response.body ?: throw IllegalStateException("استجابة الصوت المرافق فارغة.")

@@ -17,6 +17,7 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -437,5 +438,188 @@ class LinkAnalysisOptimizationRobolectricTest {
         assertTrue(result.isSuccess)
         assertEquals(1, requestedUrls.size)
         assertEquals("https://www.instagram.com/p/POST123/embed/captioned/", requestedUrls.first())
+    }
+
+    @Test
+    fun youtubeExtractor_sendsModernInnerTubeHeadersAndOmitsOriginOnNativeClients() = runBlocking {
+        val capturedHeaders = Collections.synchronizedList(mutableListOf<Map<String, String?>>())
+        val capturedBodies = Collections.synchronizedList(mutableListOf<String>())
+
+        val client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val buf = Buffer()
+                req.body?.writeTo(buf)
+                capturedBodies.add(buf.readUtf8())
+                capturedHeaders.add(
+                    mapOf(
+                        "clientName" to req.header("X-YouTube-Client-Name"),
+                        "clientVersion" to req.header("X-YouTube-Client-Version"),
+                        "accept" to req.header("Accept"),
+                        "origin" to req.header("Origin")
+                    )
+                )
+                jsonResponse(
+                    chain,
+                    200,
+                    """
+                    {
+                      "playabilityStatus": { "status": "OK" },
+                      "videoDetails": { "title": "Header Check", "author": "VIDOX", "lengthSeconds": "20" },
+                      "streamingData": {
+                        "formats": [
+                          { "itag": 22, "url": "https://cdn.yt.test/720.mp4", "mimeType": "video/mp4; codecs=\"avc1.64001F\"", "width": 1280, "height": 720, "qualityLabel": "720p" }
+                        ],
+                        "adaptiveFormats": [
+                          { "itag": 137, "url": "https://cdn.yt.test/1080.mp4", "mimeType": "video/mp4; codecs=\"avc1.640028\"", "width": 1920, "height": 1080, "qualityLabel": "1080p" },
+                          { "itag": 140, "url": "https://cdn.yt.test/audio.m4a", "mimeType": "audio/mp4; codecs=\"mp4a.40.2\"", "bitrate": 128000 }
+                        ]
+                      }
+                    }
+                    """.trimIndent()
+                )
+            }
+            .build()
+
+        val result = YouTubeExtractor(client).extract("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+        assertTrue(result.isSuccess)
+        assertTrue(capturedHeaders.isNotEmpty())
+        capturedHeaders.forEach { headers ->
+            assertNull("Native YouTube clients must not send Origin header", headers["origin"])
+            assertEquals("application/json", headers["accept"])
+            assertTrue(headers["clientName"] in setOf("28", "5"))
+            assertTrue(headers["clientVersion"] in setOf("1.71.26", "21.26.4"))
+        }
+        assertTrue(capturedBodies.any { it.contains("\"timeZone\":\"UTC\"") && it.contains("\"userAgent\":") })
+    }
+
+    @Test
+    fun youtubeExtractor_fallsBackToAndroidClient_whenPrimaryClientsReturn400() = runBlocking {
+        val seenClients = Collections.synchronizedList(mutableListOf<String>())
+        val badReqJson = """{"error":{"code":400,"message":"Request contains an invalid argument.","status":"INVALID_ARGUMENT"}}"""
+
+        val client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val clientId = req.header("X-YouTube-Client-Name").orEmpty()
+                val clientVer = req.header("X-YouTube-Client-Version").orEmpty()
+                seenClients.add("$clientId:$clientVer")
+                if (clientId == "3" && clientVer == "21.26.364") {
+                    assertNull(req.header("Origin"))
+                    jsonResponse(
+                        chain,
+                        200,
+                        """
+                        {
+                          "playabilityStatus": { "status": "OK" },
+                          "videoDetails": { "title": "Android Fallback", "author": "VIDOX", "lengthSeconds": "25" },
+                          "streamingData": {
+                            "formats": [
+                              { "itag": 18, "url": "https://cdn.yt.test/360.mp4", "mimeType": "video/mp4; codecs=\"avc1.42001E\"", "width": 640, "height": 360, "qualityLabel": "360p" }
+                            ]
+                          }
+                        }
+                        """.trimIndent()
+                    )
+                } else {
+                    jsonResponse(chain, 400, badReqJson)
+                }
+            }
+            .build()
+
+        val result = YouTubeExtractor(client).extract("https://youtu.be/dQw4w9WgXcQ?si=abc")
+        assertTrue(result.isSuccess)
+        assertEquals("Android Fallback", result.getOrThrow().title)
+        assertTrue(seenClients.contains("28:1.71.26"))
+        assertTrue(seenClients.contains("5:21.26.4"))
+        assertTrue(seenClients.contains("3:21.26.364"))
+    }
+
+    @Test
+    fun youtubeExtractor_fallsBackToWatchPagePlayerResponse_whenAllInnerTubeClientsReturn400() = runBlocking {
+        val badReqJson = """{"error":{"code":400,"message":"Invalid argument","status":"INVALID_ARGUMENT"}}"""
+        val watchHtml = """
+            <html><head></head><body>
+            <script nonce="abc">var ytInitialPlayerResponse = {"playabilityStatus":{"status":"OK"},"videoDetails":{"title":"Watch {Fallback} Video","author":"Creator","lengthSeconds":"40"},"streamingData":{"formats":[{"itag":22,"url":"https://cdn.yt.test/watch720.mp4","mimeType":"video/mp4; codecs=\"avc1.64001F\"","width":1280,"height":720,"qualityLabel":"720p"}]}}; var other = {};</script>
+            </body></html>
+        """.trimIndent()
+
+        val client = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                if (req.url.encodedPath.contains("/youtubei/v1/player")) {
+                    jsonResponse(chain, 400, badReqJson)
+                } else if (req.url.encodedPath == "/watch") {
+                    htmlResponse(chain, 200, watchHtml)
+                } else {
+                    htmlResponse(chain, 404, "")
+                }
+            }
+            .build()
+
+        val result = YouTubeExtractor(client).extract("https://www.youtube.com/shorts/dQw4w9WgXcQ")
+        assertTrue(result.isSuccess)
+        assertEquals("Watch {Fallback} Video", result.getOrThrow().title)
+        assertEquals("https://cdn.yt.test/watch720.mp4", result.getOrThrow().formats.first().downloadUrl)
+    }
+
+    @Test
+    fun youtubeExtractor_retriesWithScrapedVisitorData_andReportsDetailed400WhenAllFail() = runBlocking {
+        val visitorRetrySeen = AtomicBoolean(false)
+        val badReqJson = """{"error":{"code":400,"message":"Request contains an invalid argument.","status":"INVALID_ARGUMENT"}}"""
+        val watchHtmlNoStreams = """
+            <html><body><script>ytcfg.set({"VISITOR_DATA":"CgtestVisitor99"});</script></body></html>
+        """.trimIndent()
+
+        val clientRetrySuccess = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                if (req.url.encodedPath.contains("/youtubei/v1/player")) {
+                    val visitorHeader = req.header("X-Goog-Visitor-Id")
+                    if (visitorHeader == "CgtestVisitor99") {
+                        val buf = Buffer()
+                        req.body?.writeTo(buf)
+                        assertTrue(buf.readUtf8().contains("\"visitorData\":\"CgtestVisitor99\""))
+                        visitorRetrySeen.set(true)
+                        jsonResponse(
+                            chain,
+                            200,
+                            """
+                            {
+                              "playabilityStatus": { "status": "OK" },
+                              "videoDetails": { "title": "Visitor Retry OK", "author": "VIDOX", "lengthSeconds": "15" },
+                              "streamingData": {
+                                "formats": [
+                                  { "itag": 18, "url": "https://cdn.yt.test/retry360.mp4", "mimeType": "video/mp4; codecs=\"avc1.42001E\"", "width": 640, "height": 360, "qualityLabel": "360p" }
+                                ]
+                              }
+                            }
+                            """.trimIndent()
+                        )
+                    } else {
+                        jsonResponse(chain, 400, badReqJson)
+                    }
+                } else {
+                    htmlResponse(chain, 200, watchHtmlNoStreams)
+                }
+            }
+            .build()
+
+        val retryResult = YouTubeExtractor(clientRetrySuccess).extract("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+        assertTrue(retryResult.isSuccess)
+        assertTrue(visitorRetrySeen.get())
+        assertEquals("Visitor Retry OK", retryResult.getOrThrow().title)
+
+        // When everything returns HTTP 400, error message remains informative in Arabic
+        val clientAlways400 = OkHttpClient.Builder()
+            .addInterceptor { chain -> jsonResponse(chain, 400, badReqJson) }
+            .build()
+
+        val failure = YouTubeExtractor(clientAlways400).extract("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+        assertTrue(failure.isFailure)
+        assertEquals(
+            "يوتيوب أرجع خطأ (400): Request contains an invalid argument.",
+            failure.exceptionOrNull()?.message
+        )
     }
 }

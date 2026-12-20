@@ -32,22 +32,55 @@ class YouTubeExtractor(private val client: OkHttpClient) {
         val primaryClients = listOf(
             InnerTubeClient(
                 name = "ANDROID_VR",
-                version = "1.60.19",
-                userAgent = "com.google.android.apps.youtube.vr.oculus/1.60.19 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
-                extraContext = mapOf("androidSdkVersion" to 32)
+                clientNameId = "28",
+                version = "1.71.26",
+                userAgent = "com.google.android.apps.youtube.vr.oculus/1.71.26 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+                extraContext = mapOf(
+                    "deviceMake" to "Oculus",
+                    "deviceModel" to "Quest 3",
+                    "osName" to "Android",
+                    "osVersion" to "12L",
+                    "androidSdkVersion" to 32
+                )
             ),
             InnerTubeClient(
                 name = "IOS",
-                version = "19.29.1",
-                userAgent = "com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)",
-                extraContext = mapOf("deviceModel" to "iPhone16,2")
+                clientNameId = "5",
+                version = "21.26.4",
+                userAgent = "com.google.ios.youtube/21.26.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
+                extraContext = mapOf(
+                    "deviceMake" to "Apple",
+                    "deviceModel" to "iPhone16,2",
+                    "osName" to "iPhone",
+                    "osVersion" to "18.3.2.22D82"
+                )
             )
         )
-        val fallbackClient = InnerTubeClient(
-            name = "ANDROID",
-            version = "19.29.37",
-            userAgent = "com.google.android.youtube/19.29.37 (Linux; U; Android 14) gzip",
-            extraContext = mapOf("androidSdkVersion" to 34)
+        val fallbackClients = listOf(
+            InnerTubeClient(
+                name = "ANDROID",
+                clientNameId = "3",
+                version = "21.26.364",
+                userAgent = "com.google.android.youtube/21.26.364 (Linux; U; Android 11) gzip",
+                extraContext = mapOf(
+                    "osName" to "Android",
+                    "osVersion" to "11",
+                    "androidSdkVersion" to 30
+                )
+            ),
+            InnerTubeClient(
+                name = "ANDROID_VR",
+                clientNameId = "28",
+                version = "1.65.10",
+                userAgent = "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+                extraContext = mapOf(
+                    "deviceMake" to "Oculus",
+                    "deviceModel" to "Quest 3",
+                    "osName" to "Android",
+                    "osVersion" to "12L",
+                    "androidSdkVersion" to 32
+                )
+            )
         )
 
         var lastError = "تعذر استخراج فيديو يوتيوب."
@@ -91,20 +124,42 @@ class YouTubeExtractor(private val client: OkHttpClient) {
             return Result.success(primaryWinner)
         }
 
-        // Only query the slower ANDROID fallback when neither primary client returned a strong 1080p+ result
-        val fallbackAttempt = tryInnerTubeClient(url, videoId, fallbackClient)
-        if (fallbackAttempt.isSuccess) {
-            val candidate = fallbackAttempt.getOrThrow()
-            if (isStrongCandidate(candidate)) {
-                return Result.success(candidate)
+        // Only query fallback clients when neither primary client returned a strong 1080p+ result
+        for ((index, fallbackClient) in fallbackClients.withIndex()) {
+            // Skip legacy ANDROID_VR fallback if we already have a working result from another client
+            if (index > 0 && bestFallback != null) break
+            val fallbackAttempt = tryInnerTubeClient(url, videoId, fallbackClient)
+            if (fallbackAttempt.isSuccess) {
+                val candidate = fallbackAttempt.getOrThrow()
+                if (isStrongCandidate(candidate)) {
+                    return Result.success(candidate)
+                }
+                val currentBest = bestFallback
+                if (currentBest == null ||
+                    candidate.formats.count { !it.isAudioOnly } > currentBest.formats.count { !it.isAudioOnly }
+                ) {
+                    bestFallback = candidate
+                }
+            } else {
+                lastError = fallbackAttempt.exceptionOrNull()?.message ?: lastError
             }
-            if (bestFallback == null ||
-                candidate.formats.count { !it.isAudioOnly } > bestFallback!!.formats.count { !it.isAudioOnly }
-            ) {
-                bestFallback = candidate
+        }
+
+        // Final resilient fallback: scrape watch page for direct ytInitialPlayerResponse streams or visitorData retry
+        if (bestFallback == null) {
+            val watchFallback = tryWatchPageFallback(
+                sourceUrl = url,
+                videoId = videoId,
+                retryClients = primaryClients
+            )
+            if (watchFallback.isSuccess) {
+                return watchFallback
+            } else {
+                val fallbackMsg = watchFallback.exceptionOrNull()?.message
+                if (!fallbackMsg.isNullOrBlank() && (fallbackMsg.contains(":") || !lastError.contains(":"))) {
+                    lastError = fallbackMsg
+                }
             }
-        } else {
-            lastError = fallbackAttempt.exceptionOrNull()?.message ?: lastError
         }
 
         return bestFallback?.let { Result.success(it) }
@@ -122,7 +177,8 @@ class YouTubeExtractor(private val client: OkHttpClient) {
     private suspend fun tryInnerTubeClient(
         sourceUrl: String,
         videoId: String,
-        cfg: InnerTubeClient
+        cfg: InnerTubeClient,
+        visitorData: String? = null
     ): Result<ExtractedVideo> {
         return try {
             val clientJson = JSONObject().apply {
@@ -130,6 +186,12 @@ class YouTubeExtractor(private val client: OkHttpClient) {
                 put("clientVersion", cfg.version)
                 put("hl", "ar")
                 put("gl", "SA")
+                put("timeZone", "UTC")
+                put("utcOffsetMinutes", 0)
+                put("userAgent", cfg.userAgent)
+                if (!visitorData.isNullOrBlank()) {
+                    put("visitorData", visitorData)
+                }
                 cfg.extraContext.forEach { (k, v) -> put(k, v) }
             }
             val payload = JSONObject().apply {
@@ -139,40 +201,126 @@ class YouTubeExtractor(private val client: OkHttpClient) {
                 put("racyCheckOk", true)
             }
 
-            val request = Request.Builder()
+            val reqBuilder = Request.Builder()
                 .url("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
-                .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
                 .header("User-Agent", cfg.userAgent)
                 .header("Content-Type", "application/json")
-                .header("Origin", "https://www.youtube.com")
+                .header("Accept", "application/json")
+                .header("X-YouTube-Client-Name", cfg.clientNameId)
+                .header("X-YouTube-Client-Version", cfg.version)
+
+            if (cfg.sendOriginHeader) {
+                reqBuilder.header("Origin", "https://www.youtube.com")
+            }
+            if (!visitorData.isNullOrBlank()) {
+                reqBuilder.header("X-Goog-Visitor-Id", visitorData)
+            }
+
+            executeCancellable(reqBuilder.build()).use { response ->
+                val rawBody = response.body?.string().orEmpty()
+                if (!response.isSuccessful) {
+                    val detail = parseInnerTubeErrorDetail(rawBody)
+                    val message = if (detail != null) {
+                        "يوتيوب أرجع خطأ (${response.code}): $detail"
+                    } else {
+                        "يوتيوب أرجع خطأ (${response.code})"
+                    }
+                    return Result.failure(IllegalStateException(message))
+                }
+                val root = JSONObject(rawBody)
+                parsePlayerResponse(sourceUrl, root)
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException("تعذر الاتصال بيوتيوب: ${e.localizedMessage ?: "خطأ غير معروف"}"))
+        }
+    }
+
+    private suspend fun tryWatchPageFallback(
+        sourceUrl: String,
+        videoId: String,
+        retryClients: List<InnerTubeClient>
+    ): Result<ExtractedVideo> {
+        var lastErr = "تعذر استخراج فيديو يوتيوب."
+        return try {
+            val watchUrl = "https://www.youtube.com/watch?v=$videoId&hl=en&bpctr=9999999999&has_verified=1"
+            val request = Request.Builder()
+                .url(watchUrl)
+                .header(
+                    "User-Agent",
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36"
+                )
+                .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                .header("Accept-Language", "en-US,en;q=0.9,ar;q=0.8")
                 .build()
 
-            executeCancellable(request).use { response ->
+            val html = executeCancellable(request).use { response ->
                 if (!response.isSuccessful) {
                     return Result.failure(IllegalStateException("يوتيوب أرجع خطأ (${response.code})"))
                 }
-                val root = JSONObject(response.body?.string().orEmpty())
-                val playability = root.optJSONObject("playabilityStatus")
-                val status = playability?.optString("status").orEmpty()
-                if (status != "OK" && status.isNotBlank()) {
-                    val reason = playability?.optString("reason").orEmpty()
-                    return Result.failure(
-                        IllegalStateException(reason.ifBlank { "الفيديو غير متاح ($status)" })
-                    )
-                }
+                response.body?.string().orEmpty()
+            }
 
-                val details = root.optJSONObject("videoDetails")
-                val title = details?.optString("title")?.ifBlank { null } ?: "فيديو يوتيوب"
-                val author = details?.optString("author")?.ifBlank { null } ?: "يوتيوب"
-                val shortDescription = details?.optString("shortDescription")?.takeIf { it.isNotBlank() }
-                val duration = details?.optString("lengthSeconds")?.toIntOrNull()
-                val thumbnails = details?.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
-                val thumbUrl = thumbnails?.let { arr ->
-                    if (arr.length() > 0) arr.optJSONObject(arr.length() - 1)?.optString("url") else null
+            // 1. Try direct streams embedded in ytInitialPlayerResponse (if unencrypted)
+            val playerJsonStr = extractJsonObjectAfterMarker(html, "ytInitialPlayerResponse =")
+                ?: extractJsonObjectAfterMarker(html, "var ytInitialPlayerResponse =")
+            if (playerJsonStr != null) {
+                val parsed = runCatching {
+                    parsePlayerResponse(sourceUrl, JSONObject(playerJsonStr))
+                }.getOrElse { Result.failure(it) }
+                if (parsed.isSuccess) {
+                    return parsed
                 }
+                parsed.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }?.let { lastErr = it }
+            }
 
-                val streamingData = root.optJSONObject("streamingData")
-                    ?: return Result.failure(IllegalStateException("بيانات البث غير متوفرة لهذا الفيديو."))
+            // 2. If watch page only had encrypted streams, retry primary InnerTube clients with fresh visitorData
+            val visitorData = extractVisitorData(html)
+            if (!visitorData.isNullOrBlank()) {
+                for (cfg in retryClients) {
+                    val retry = tryInnerTubeClient(sourceUrl, videoId, cfg, visitorData = visitorData)
+                    if (retry.isSuccess) {
+                        return retry
+                    }
+                    retry.exceptionOrNull()?.message?.takeIf { it.isNotBlank() }?.let { lastErr = it }
+                }
+            }
+
+            Result.failure(IllegalStateException(lastErr))
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Result.failure(IllegalStateException("تعذر الاتصال بيوتيوب: ${e.localizedMessage ?: "خطأ غير معروف"}"))
+        }
+    }
+
+    private fun parsePlayerResponse(
+        sourceUrl: String,
+        root: JSONObject
+    ): Result<ExtractedVideo> {
+        val playability = root.optJSONObject("playabilityStatus")
+        val status = playability?.optString("status").orEmpty()
+        if (status != "OK" && status.isNotBlank()) {
+            val reason = playability?.optString("reason").orEmpty()
+            return Result.failure(
+                IllegalStateException(reason.ifBlank { "الفيديو غير متاح ($status)" })
+            )
+        }
+
+        val details = root.optJSONObject("videoDetails")
+        val title = details?.optString("title")?.ifBlank { null } ?: "فيديو يوتيوب"
+        val author = details?.optString("author")?.ifBlank { null } ?: "يوتيوب"
+        val shortDescription = details?.optString("shortDescription")?.takeIf { it.isNotBlank() }
+        val duration = details?.optString("lengthSeconds")?.toIntOrNull()
+        val thumbnails = details?.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
+        val thumbUrl = thumbnails?.let { arr ->
+            if (arr.length() > 0) arr.optJSONObject(arr.length() - 1)?.optString("url") else null
+        }
+
+        val streamingData = root.optJSONObject("streamingData")
+            ?: return Result.failure(IllegalStateException("بيانات البث غير متوفرة لهذا الفيديو."))
 
                 val adaptive = streamingData.optJSONArray("adaptiveFormats") ?: JSONArray()
                 val combined = streamingData.optJSONArray("formats") ?: JSONArray()
@@ -355,31 +503,83 @@ class YouTubeExtractor(private val client: OkHttpClient) {
                     )
                 }
 
-                val sortedAndDeduped = QualityUtils.sortAndDeduplicateVideoFormats(formatsList) + audioOptions
+        val sortedAndDeduped = QualityUtils.sortAndDeduplicateVideoFormats(formatsList) + audioOptions
 
-                if (sortedAndDeduped.isEmpty()) {
-                    return Result.failure(IllegalStateException("يتطلب هذا الفيديو فك تشفير متقدم غير متاح حالياً."))
-                }
-
-                Result.success(
-                    ExtractedVideo(
-                        sourceUrl = sourceUrl,
-                        platform = SocialPlatform.YOUTUBE,
-                        title = title,
-                        author = author,
-                        durationSeconds = duration,
-                        thumbnailUrl = thumbUrl,
-                        formats = sortedAndDeduped,
-                        extractorNote = "استخراج مباشر من يوتيوب بدون علامة مائية",
-                        description = shortDescription
-                    )
-                )
-            }
-        } catch (ce: CancellationException) {
-            throw ce
-        } catch (e: Exception) {
-            Result.failure(IllegalStateException("تعذر الاتصال بيوتيوب: ${e.localizedMessage ?: "خطأ غير معروف"}"))
+        if (sortedAndDeduped.isEmpty()) {
+            return Result.failure(IllegalStateException("يتطلب هذا الفيديو فك تشفير متقدم غير متاح حالياً."))
         }
+
+        return Result.success(
+            ExtractedVideo(
+                sourceUrl = sourceUrl,
+                platform = SocialPlatform.YOUTUBE,
+                title = title,
+                author = author,
+                durationSeconds = duration,
+                thumbnailUrl = thumbUrl,
+                formats = sortedAndDeduped,
+                extractorNote = "استخراج مباشر من يوتيوب بدون علامة مائية",
+                description = shortDescription
+            )
+        )
+    }
+
+    private fun parseInnerTubeErrorDetail(rawBody: String): String? {
+        if (rawBody.isBlank()) return null
+        return runCatching {
+            val errorObj = JSONObject(rawBody).optJSONObject("error") ?: return@runCatching null
+            val message = errorObj.optString("message").trim()
+            val status = errorObj.optString("status").trim()
+            val chosen = message.ifBlank { status }
+            chosen.takeIf { it.isNotBlank() }?.take(120)
+        }.getOrNull()
+    }
+
+    private fun extractVisitorData(html: String): String? {
+        val patterns = listOf(
+            Regex(""""VISITOR_DATA"\s*:\s*"([^"]+)""""),
+            Regex(""""visitorData"\s*:\s*"([^"]+)"""")
+        )
+        for (pattern in patterns) {
+            val value = pattern.find(html)?.groupValues?.getOrNull(1)?.trim()
+            if (!value.isNullOrBlank()) return value
+        }
+        return null
+    }
+
+    private fun extractJsonObjectAfterMarker(html: String, marker: String): String? {
+        val markerIdx = html.indexOf(marker)
+        if (markerIdx < 0) return null
+        val start = html.indexOf('{', markerIdx + marker.length)
+        if (start < 0) return null
+
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for (i in start until html.length) {
+            val ch = html[i]
+            if (inString) {
+                if (escaped) {
+                    escaped = false
+                } else if (ch == '\\') {
+                    escaped = true
+                } else if (ch == '"') {
+                    inString = false
+                }
+            } else {
+                when (ch) {
+                    '"' -> inString = true
+                    '{' -> depth++
+                    '}' -> {
+                        depth--
+                        if (depth == 0) {
+                            return html.substring(start, i + 1)
+                        }
+                    }
+                }
+            }
+        }
+        return null
     }
 
     private suspend fun executeCancellable(request: Request): Response =
@@ -437,8 +637,10 @@ class YouTubeExtractor(private val client: OkHttpClient) {
 
     private data class InnerTubeClient(
         val name: String,
+        val clientNameId: String,
         val version: String,
         val userAgent: String,
-        val extraContext: Map<String, Any>
+        val extraContext: Map<String, Any>,
+        val sendOriginHeader: Boolean = false
     )
 }

@@ -23,6 +23,7 @@ import com.example.ui.components.buildShareMediaIntent
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.unit.dp
 import com.example.ui.components.computeCompactPopupMetrics
+import com.example.ui.components.computeExpandedBottomBarMetrics
 import com.example.ui.components.computeSafePlaybackTiming
 import com.example.ui.components.formatPlaybackTimePair
 import com.example.ui.components.formatTimeMs
@@ -452,5 +453,87 @@ class VideoPlayerUiRobolectricTest {
         composeTestRule.onNodeWithTag("expanded_player_top_bar").assertDoesNotExist()
         composeTestRule.onNodeWithText("1.5x").assertIsDisplayed()
         composeTestRule.onNodeWithText("0%").assertIsDisplayed()
+    }
+
+    @Test
+    fun expandedBottomBarMetrics_stayCompactWithAccessibleTouchTargetsAcrossSizes() {
+        val portrait = computeExpandedBottomBarMetrics(availableHeight = 915.dp, isLandscape = false)
+        assertTrue(portrait.playPauseButtonSize >= 48.dp)
+        assertTrue(portrait.playPauseButtonSize + portrait.bottomBarVerticalPadding * 2 <= 56.dp)
+
+        val compact = computeExpandedBottomBarMetrics(availableHeight = 640.dp, isLandscape = false)
+        assertTrue(compact.playPauseButtonSize >= 48.dp)
+        assertTrue(compact.playPauseButtonSize + compact.bottomBarVerticalPadding * 2 <= 54.dp)
+
+        val landscape = computeExpandedBottomBarMetrics(availableHeight = 411.dp, isLandscape = true)
+        assertTrue(landscape.playPauseButtonSize >= 48.dp)
+        assertTrue(landscape.playPauseButtonSize + landscape.bottomBarVerticalPadding * 2 <= 52.dp)
+        assertTrue(landscape.scrimTopPadding <= 4.dp)
+    }
+
+    @Test
+    fun expandedPlayerBottomControls_fitCompletelyWithinBottomBarAndScreenBounds() {
+        val record = DownloadRecordEntity(
+            id = 6L,
+            sourceUrl = "https://youtube.com/watch?v=clip6",
+            downloadUrl = "https://cdn.example.com/clip6.mp4",
+            platformName = SocialPlatform.YOUTUBE.name,
+            title = "Bottom Bounds Check",
+            author = "VIDOX",
+            qualityBadge = "1080p",
+            extension = "mp4",
+            mediaType = MediaType.VIDEO.name,
+            isAudioOnly = false,
+            status = DownloadStatus.COMPLETED.name,
+            fileUri = "content://media/external/video/media/6",
+            durationSeconds = 50
+        )
+
+        composeTestRule.setContent {
+            SafiTheme(themeMode = AppThemeMode.DARK, language = AppLanguage.ARABIC) {
+                VideoPreviewDialog(
+                    target = PreviewMediaTarget.LocalRecord(record),
+                    hasPrevious = true,
+                    hasNext = true,
+                    onPrevious = {},
+                    onNext = {},
+                    onDismiss = {}
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("player_fullscreen_button").performClick()
+        composeTestRule.waitForIdle()
+
+        val rootBounds = composeTestRule.onNodeWithTag("in_app_video_player_dialog").getUnclippedBoundsInRoot()
+        val barBounds = composeTestRule.onNodeWithTag("expanded_player_bottom_bar").getUnclippedBoundsInRoot()
+        val barHeight = barBounds.bottom - barBounds.top
+
+        assertTrue("Expected compact bottom bar <= 60dp, was $barHeight", barHeight <= 60.dp)
+        assertTrue("Bottom bar bottom edge must not exceed root bottom", barBounds.bottom <= rootBounds.bottom + 1.dp)
+
+        val bottomButtonTags = listOf(
+            "player_minimize_button",
+            "player_previous_button",
+            "player_play_pause_button",
+            "player_next_button",
+            "player_rotate_button"
+        )
+        bottomButtonTags.forEach { tag ->
+            val node = composeTestRule.onNodeWithTag(tag)
+            val bounds = node.getUnclippedBoundsInRoot()
+            val touchBounds = node.fetchSemanticsNode().touchBoundsInRoot
+            val density = composeTestRule.density
+            val touchWidthDp = with(density) { touchBounds.width.toDp() }
+            val touchHeightDp = with(density) { touchBounds.height.toDp() }
+            assertTrue("$tag touch width should be >= 48dp, was $touchWidthDp", touchWidthDp >= 47.dp)
+            assertTrue("$tag touch height should be >= 48dp, was $touchHeightDp", touchHeightDp >= 47.dp)
+            assertTrue("$tag top clipped above bottom bar", bounds.top >= barBounds.top - 1.dp)
+            assertTrue("$tag bottom clipped below bottom bar", bounds.bottom <= barBounds.bottom + 1.dp)
+            assertTrue("$tag bottom clipped below root", bounds.bottom <= rootBounds.bottom + 1.dp)
+            assertTrue("$tag left clipped", bounds.left >= rootBounds.left - 1.dp)
+            assertTrue("$tag right clipped", bounds.right <= rootBounds.right + 1.dp)
+        }
     }
 }

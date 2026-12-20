@@ -7,14 +7,17 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
@@ -22,12 +25,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -47,6 +52,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -56,6 +62,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.example.ui.i18n.LocalAppStrings
@@ -65,6 +72,69 @@ import kotlin.math.roundToInt
 
 private val EXPANDED_SPEED_OPTIONS = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
 
+internal data class ExpandedBottomBarMetrics(
+    val bottomBarVerticalPadding: Dp,
+    val bottomBarHorizontalPadding: Dp,
+    val playPauseButtonSize: Dp,
+    val playPauseIconSize: Dp,
+    val sideButtonIconSize: Dp,
+    val navButtonIconSize: Dp,
+    val scrimTopPadding: Dp,
+    val floatingCircleSize: Dp,
+    val floatingIconSize: Dp,
+    val secondarySeekIconSize: Dp,
+    val secondarySideIconSize: Dp
+)
+
+internal fun computeExpandedBottomBarMetrics(
+    availableHeight: Dp,
+    isLandscape: Boolean
+): ExpandedBottomBarMetrics {
+    val isShortScreen = isLandscape || availableHeight < 480.dp
+    val isCompactHeight = !isShortScreen && availableHeight < 680.dp
+    return when {
+        isShortScreen -> ExpandedBottomBarMetrics(
+            bottomBarVerticalPadding = 2.dp,
+            bottomBarHorizontalPadding = 8.dp,
+            playPauseButtonSize = 48.dp,
+            playPauseIconSize = 24.dp,
+            sideButtonIconSize = 20.dp,
+            navButtonIconSize = 24.dp,
+            scrimTopPadding = 4.dp,
+            floatingCircleSize = 34.dp,
+            floatingIconSize = 18.dp,
+            secondarySeekIconSize = 22.dp,
+            secondarySideIconSize = 20.dp
+        )
+        isCompactHeight -> ExpandedBottomBarMetrics(
+            bottomBarVerticalPadding = 3.dp,
+            bottomBarHorizontalPadding = 10.dp,
+            playPauseButtonSize = 48.dp,
+            playPauseIconSize = 25.dp,
+            sideButtonIconSize = 21.dp,
+            navButtonIconSize = 25.dp,
+            scrimTopPadding = 6.dp,
+            floatingCircleSize = 35.dp,
+            floatingIconSize = 18.dp,
+            secondarySeekIconSize = 23.dp,
+            secondarySideIconSize = 21.dp
+        )
+        else -> ExpandedBottomBarMetrics(
+            bottomBarVerticalPadding = 4.dp,
+            bottomBarHorizontalPadding = 12.dp,
+            playPauseButtonSize = 48.dp,
+            playPauseIconSize = 26.dp,
+            sideButtonIconSize = 22.dp,
+            navButtonIconSize = 26.dp,
+            scrimTopPadding = 8.dp,
+            floatingCircleSize = 36.dp,
+            floatingIconSize = 18.dp,
+            secondarySeekIconSize = 24.dp,
+            secondarySideIconSize = 22.dp
+        )
+    }
+}
+
 /**
  * Full-screen expanded video player chrome styled with:
  * - Solid black top title bar (back arrow, video title, options menu)
@@ -73,7 +143,7 @@ private val EXPANDED_SPEED_OPTIONS = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
  *   secondary playback controls (volume, rewind, speed "1X", fast-forward, repeat)
  * - Solid pure black bottom control bar (minimize/PiP, previous, prominent white play/pause, next, rotate)
  */
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 internal fun ExpandedVideoPlayerOverlay(
     title: String,
@@ -128,7 +198,20 @@ internal fun ExpandedVideoPlayerOverlay(
     }
     val expandedSpeedText = formatExpandedSpeedLabel(playbackSpeed)
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val bottomMetrics = computeExpandedBottomBarMetrics(
+            availableHeight = maxHeight,
+            isLandscape = isLandscape || maxWidth > maxHeight
+        )
+        val topSafeInsets = WindowInsets.statusBars
+            .union(WindowInsets.displayCutout)
+            .only(WindowInsetsSides.Top)
+        val bottomSafeInsets = WindowInsets.navigationBars
+            .union(WindowInsets.displayCutout)
+            .only(WindowInsetsSides.Bottom)
+        val horizontalSafeInsets = WindowInsets.safeDrawing
+            .only(WindowInsetsSides.Horizontal)
+
         // 1. Solid Black Top Title Bar (hidden when locked or controls hidden)
         AnimatedVisibility(
             visible = isControlsVisible && !isControlsLocked,
@@ -145,13 +228,9 @@ internal fun ExpandedVideoPlayerOverlay(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .windowInsetsPadding(
-                            WindowInsets.statusBars.only(WindowInsetsSides.Top)
-                        )
-                        .windowInsetsPadding(
-                            WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)
-                        )
-                        .padding(horizontal = 4.dp, vertical = 4.dp)
+                        .windowInsetsPadding(topSafeInsets)
+                        .windowInsetsPadding(horizontalSafeInsets)
+                        .padding(horizontal = 4.dp, vertical = 2.dp)
                         .heightIn(min = 48.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -297,20 +376,22 @@ internal fun ExpandedVideoPlayerOverlay(
             exit = fadeOut(),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))
-                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-                .padding(end = 16.dp, bottom = 28.dp)
+                .windowInsetsPadding(bottomSafeInsets)
+                .windowInsetsPadding(horizontalSafeInsets)
+                .padding(end = 14.dp, bottom = 16.dp)
         ) {
             FloatingCircularPlayerButton(
                 onClick = onToggleLock,
                 icon = VidoxIcons.Lock,
                 contentDescription = if (strings.isArabic) "إلغاء قفل التحكم" else "Unlock controls",
                 tint = MaterialTheme.colorScheme.primary,
+                circleSize = bottomMetrics.floatingCircleSize,
+                iconSize = bottomMetrics.floatingIconSize,
                 modifier = Modifier.testTag("player_lock_button")
             )
         }
 
-        // 3. Bottom Overlay Scrim + Floating Video Controls + Solid Black Bottom Bar
+        // 3. Bottom Overlay Scrim + Floating Video Controls + Compact Solid Black Bottom Bar
         AnimatedVisibility(
             visible = isControlsVisible && !isControlsLocked,
             enter = fadeIn(),
@@ -326,16 +407,14 @@ internal fun ExpandedVideoPlayerOverlay(
                             Brush.verticalGradient(
                                 colors = listOf(
                                     Color.Transparent,
-                                    Color.Black.copy(alpha = 0.48f),
+                                    Color.Black.copy(alpha = 0.45f),
                                     Color.Black.copy(alpha = 0.80f)
                                 )
                             )
                         )
-                        .windowInsetsPadding(
-                            WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)
-                        )
-                        .padding(top = 20.dp, bottom = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                        .windowInsetsPadding(horizontalSafeInsets)
+                        .padding(top = bottomMetrics.scrimTopPadding),
+                    verticalArrangement = Arrangement.spacedBy(0.dp)
                 ) {
                     // Optional floating Volume Slider popover
                     AnimatedVisibility(visible = showVolumeBar, enter = fadeIn(), exit = fadeOut()) {
@@ -446,7 +525,7 @@ internal fun ExpandedVideoPlayerOverlay(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 10.dp),
+                            .padding(horizontal = 8.dp),
                         horizontalArrangement = Arrangement.End,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -455,6 +534,8 @@ internal fun ExpandedVideoPlayerOverlay(
                             icon = VidoxIcons.LockOpen,
                             contentDescription = if (strings.isArabic) "قفل شاشة التحكم" else "Lock controls",
                             tint = Color.White,
+                            circleSize = bottomMetrics.floatingCircleSize,
+                            iconSize = bottomMetrics.floatingIconSize,
                             modifier = Modifier.testTag("player_lock_button")
                         )
                         FloatingCircularPlayerButton(
@@ -462,6 +543,8 @@ internal fun ExpandedVideoPlayerOverlay(
                             icon = VidoxIcons.CloseFullscreen,
                             contentDescription = if (strings.isArabic) "إنهاء ملء الشاشة" else "Exit fullscreen",
                             tint = Color.White,
+                            circleSize = bottomMetrics.floatingCircleSize,
+                            iconSize = bottomMetrics.floatingIconSize,
                             modifier = Modifier.testTag("player_fullscreen_button")
                         )
                     }
@@ -474,13 +557,18 @@ internal fun ExpandedVideoPlayerOverlay(
                         } else {
                             "$currentTimeText of $totalTimeText"
                         }
+                        val progressFraction = if (effectiveDurationMs > 0L) {
+                            (effectivePositionMs.toFloat() / effectiveDurationMs.toFloat()).coerceIn(0f, 1f)
+                        } else {
+                            0f
+                        }
 
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 14.dp),
+                                .padding(horizontal = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
                                 text = currentTimeText,
@@ -488,7 +576,7 @@ internal fun ExpandedVideoPlayerOverlay(
                                 fontFamily = JetBrainsMonoFontFamily,
                                 style = MaterialTheme.typography.labelMedium,
                                 modifier = Modifier
-                                    .widthIn(min = 42.dp)
+                                    .widthIn(min = 40.dp)
                                     .semantics { contentDescription = timelineState }
                                     .testTag("player_time_display")
                             )
@@ -503,14 +591,38 @@ internal fun ExpandedVideoPlayerOverlay(
                                 onValueChangeFinished = onSeekCommit,
                                 enabled = effectiveDurationMs > 0L,
                                 valueRange = 0f..(if (effectiveDurationMs > 0L) effectiveDurationMs.toFloat() else 1f),
-                                colors = SliderDefaults.colors(
-                                    thumbColor = MaterialTheme.colorScheme.primary,
-                                    activeTrackColor = MaterialTheme.colorScheme.primary,
-                                    inactiveTrackColor = Color.White.copy(alpha = 0.38f),
-                                    disabledThumbColor = Color.White.copy(alpha = 0.5f),
-                                    disabledActiveTrackColor = Color.White.copy(alpha = 0.35f),
-                                    disabledInactiveTrackColor = Color.White.copy(alpha = 0.25f)
-                                ),
+                                thumb = {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(12.dp)
+                                            .background(
+                                                color = if (effectiveDurationMs > 0L) {
+                                                    MaterialTheme.colorScheme.primary
+                                                } else {
+                                                    Color.White.copy(alpha = 0.5f)
+                                                },
+                                                shape = CircleShape
+                                            )
+                                    )
+                                },
+                                track = {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(3.dp)
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(Color.White.copy(alpha = 0.34f))
+                                    ) {
+                                        if (progressFraction > 0f) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth(progressFraction)
+                                                    .height(3.dp)
+                                                    .background(MaterialTheme.colorScheme.primary)
+                                            )
+                                        }
+                                    }
+                                },
                                 modifier = Modifier
                                     .weight(1f)
                                     .semantics {
@@ -526,7 +638,7 @@ internal fun ExpandedVideoPlayerOverlay(
                                 fontFamily = JetBrainsMonoFontFamily,
                                 style = MaterialTheme.typography.labelMedium,
                                 modifier = Modifier
-                                    .widthIn(min = 42.dp)
+                                    .widthIn(min = 40.dp)
                                     .testTag("player_total_time_display")
                             )
                         }
@@ -536,7 +648,7 @@ internal fun ExpandedVideoPlayerOverlay(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                            .padding(horizontal = 8.dp),
                         horizontalArrangement = Arrangement.SpaceEvenly,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -560,7 +672,7 @@ internal fun ExpandedVideoPlayerOverlay(
                                 } else {
                                     Color.White.copy(alpha = 0.85f)
                                 },
-                                modifier = Modifier.size(24.dp)
+                                modifier = Modifier.size(bottomMetrics.secondarySideIconSize)
                             )
                         }
 
@@ -573,7 +685,7 @@ internal fun ExpandedVideoPlayerOverlay(
                                 imageVector = VidoxIcons.FastRewind,
                                 contentDescription = if (strings.isArabic) "تراجع 10 ثوانٍ" else "Rewind 10 seconds",
                                 tint = Color.White,
-                                modifier = Modifier.size(28.dp)
+                                modifier = Modifier.size(bottomMetrics.secondarySeekIconSize)
                             )
                         }
 
@@ -584,7 +696,7 @@ internal fun ExpandedVideoPlayerOverlay(
                                 if (showSpeedPicker) showVolumeBar = false
                             },
                             modifier = Modifier
-                                .widthIn(min = 56.dp)
+                                .widthIn(min = 52.dp)
                                 .semantics {
                                     contentDescription = if (strings.isArabic) {
                                         "سرعة التشغيل، $expandedSpeedText"
@@ -602,7 +714,7 @@ internal fun ExpandedVideoPlayerOverlay(
                                     Color.White
                                 },
                                 fontFamily = JetBrainsMonoFontFamily,
-                                style = MaterialTheme.typography.titleSmall,
+                                style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1
                             )
@@ -617,7 +729,7 @@ internal fun ExpandedVideoPlayerOverlay(
                                 imageVector = VidoxIcons.FastForward,
                                 contentDescription = if (strings.isArabic) "تقديم 10 ثوانٍ" else "Forward 10 seconds",
                                 tint = Color.White,
-                                modifier = Modifier.size(28.dp)
+                                modifier = Modifier.size(bottomMetrics.secondarySeekIconSize)
                             )
                         }
 
@@ -634,13 +746,13 @@ internal fun ExpandedVideoPlayerOverlay(
                                     if (isRepeatOne) "Disable repeat" else "Repeat video"
                                 },
                                 tint = if (isRepeatOne) Color.White else Color.White.copy(alpha = 0.58f),
-                                modifier = Modifier.size(26.dp)
+                                modifier = Modifier.size(bottomMetrics.secondarySideIconSize)
                             )
                         }
                     }
                 }
 
-                // 4. Solid Pure Black Bottom Control Panel
+                // 4. Compact Solid Pure Black Bottom Control Panel (stays above Android system nav bar)
                 Surface(
                     color = Color.Black,
                     modifier = Modifier
@@ -650,9 +762,12 @@ internal fun ExpandedVideoPlayerOverlay(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))
-                            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                            .windowInsetsPadding(bottomSafeInsets)
+                            .windowInsetsPadding(horizontalSafeInsets)
+                            .padding(
+                                horizontal = bottomMetrics.bottomBarHorizontalPadding,
+                                vertical = bottomMetrics.bottomBarVerticalPadding
+                            ),
                         horizontalArrangement = Arrangement.SpaceEvenly,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -669,7 +784,7 @@ internal fun ExpandedVideoPlayerOverlay(
                                     if (strings.isArabic) "تصغير المشغل" else "Minimize player"
                                 },
                                 tint = Color.White,
-                                modifier = Modifier.size(24.dp)
+                                modifier = Modifier.size(bottomMetrics.sideButtonIconSize)
                             )
                         }
 
@@ -687,11 +802,11 @@ internal fun ExpandedVideoPlayerOverlay(
                                 } else {
                                     Color.White.copy(alpha = 0.35f)
                                 },
-                                modifier = Modifier.size(28.dp)
+                                modifier = Modifier.size(bottomMetrics.navButtonIconSize)
                             )
                         }
 
-                        // Prominent White Circular Play / Pause Button
+                        // Prominent White Circular Play / Pause Button (48dp touch target, compact profile)
                         FilledIconButton(
                             onClick = onTogglePlayPause,
                             shape = CircleShape,
@@ -700,7 +815,7 @@ internal fun ExpandedVideoPlayerOverlay(
                                 contentColor = Color.Black
                             ),
                             modifier = Modifier
-                                .size(56.dp)
+                                .size(bottomMetrics.playPauseButtonSize)
                                 .testTag("player_play_pause_button")
                         ) {
                             Icon(
@@ -710,7 +825,7 @@ internal fun ExpandedVideoPlayerOverlay(
                                 } else {
                                     if (strings.isArabic) "تشغيل" else "Play"
                                 },
-                                modifier = Modifier.size(30.dp)
+                                modifier = Modifier.size(bottomMetrics.playPauseIconSize)
                             )
                         }
 
@@ -728,7 +843,7 @@ internal fun ExpandedVideoPlayerOverlay(
                                 } else {
                                     Color.White.copy(alpha = 0.35f)
                                 },
-                                modifier = Modifier.size(28.dp)
+                                modifier = Modifier.size(bottomMetrics.navButtonIconSize)
                             )
                         }
 
@@ -745,7 +860,7 @@ internal fun ExpandedVideoPlayerOverlay(
                                     if (isLandscape) "Exit landscape orientation" else "Rotate to landscape"
                                 },
                                 tint = if (isLandscape) MaterialTheme.colorScheme.primary else Color.White,
-                                modifier = Modifier.size(24.dp)
+                                modifier = Modifier.size(bottomMetrics.sideButtonIconSize)
                             )
                         }
                     }
@@ -761,6 +876,8 @@ private fun FloatingCircularPlayerButton(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     contentDescription: String,
     tint: Color,
+    circleSize: Dp = 36.dp,
+    iconSize: Dp = 18.dp,
     modifier: Modifier = Modifier
 ) {
     IconButton(
@@ -771,14 +888,14 @@ private fun FloatingCircularPlayerButton(
             shape = CircleShape,
             color = Color.Black.copy(alpha = 0.52f),
             border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
-            modifier = Modifier.size(40.dp)
+            modifier = Modifier.size(circleSize)
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
                     imageVector = icon,
                     contentDescription = contentDescription,
                     tint = tint,
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(iconSize)
                 )
             }
         }

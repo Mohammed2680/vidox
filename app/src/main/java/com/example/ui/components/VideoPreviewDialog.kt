@@ -5,9 +5,13 @@ import android.app.PictureInPictureParams
 import android.content.ComponentName
 import android.content.Context
 import android.content.pm.ActivityInfo
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Build
 import android.util.Rational
+import android.view.Gravity
+import android.view.ViewGroup
+import android.view.WindowManager
 import android.widget.Toast
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
@@ -26,15 +30,20 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -224,14 +233,39 @@ fun VideoPreviewDialog(
         },
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = !isFullscreen && !isInPipMode
+            decorFitsSystemWindows = false
         )
     ) {
-        // Hide system bars cleanly while in fullscreen mode, restore when exiting
+        // Keep the dialog window genuinely full-bleed across all Android versions (API 25-37)
+        // so toggling fullscreen never leaves a top status-bar offset that clips the bottom controls.
         val dialogView = LocalView.current
         DisposableEffect(isFullscreen, isInPipMode) {
-            val window = (dialogView.parent as? DialogWindowProvider)?.window ?: activity?.window
+            val window = (dialogView.parent as? DialogWindowProvider)?.window
             if (window != null) {
+                WindowCompat.setDecorFitsSystemWindows(window, false)
+                window.setLayout(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+                window.setGravity(Gravity.CENTER)
+                window.setBackgroundDrawable(
+                    ColorDrawable(
+                        if (isFullscreen || isInPipMode) {
+                            android.graphics.Color.BLACK
+                        } else {
+                            android.graphics.Color.TRANSPARENT
+                        }
+                    )
+                )
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    window.attributes = window.attributes.apply {
+                        layoutInDisplayCutoutMode = if (isFullscreen || isInPipMode) {
+                            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                        } else {
+                            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+                        }
+                    }
+                }
                 val controller = WindowCompat.getInsetsController(window, dialogView)
                 if (isFullscreen && !isInPipMode) {
                     controller.systemBarsBehavior =
@@ -242,7 +276,7 @@ fun VideoPreviewDialog(
                 }
             }
             onDispose {
-                val w = (dialogView.parent as? DialogWindowProvider)?.window ?: activity?.window
+                val w = (dialogView.parent as? DialogWindowProvider)?.window
                 if (w != null && isFullscreen) {
                     WindowCompat.getInsetsController(w, dialogView)
                         .show(WindowInsetsCompat.Type.systemBars())
@@ -251,7 +285,17 @@ fun VideoPreviewDialog(
         }
 
         BoxWithConstraints(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .then(
+                    if (!isFullscreen && !isInPipMode) {
+                        Modifier.windowInsetsPadding(
+                            WindowInsets.systemBars.union(WindowInsets.displayCutout)
+                        )
+                    } else {
+                        Modifier
+                    }
+                ),
             contentAlignment = Alignment.Center
         ) {
             val availableHeight = maxHeight

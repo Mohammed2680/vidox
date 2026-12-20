@@ -37,6 +37,7 @@ object ClipboardUrlValidator {
     // Bare mentions like "tiktok.com" or "john.co" or "Dr.Ahmed" are deliberately rejected.
     private val SUPPORTED_DOMAIN_PATTERN: String by lazy {
         SocialPlatform.entries
+            .filter { it.isDownloadSupported }
             .flatMap { it.domains }
             .distinct()
             .sortedByDescending { it.length }
@@ -108,7 +109,7 @@ object ClipboardUrlValidator {
         val platform = SocialPlatform.detectFromUrl(url)
 
         val isSupported = if (platform != SocialPlatform.DIRECT) {
-            hasMediaPathOrQuery(uri)
+            platform.isDownloadSupported && hasMediaPathOrQuery(uri)
         } else {
             isDirectMediaUrl(url)
         }

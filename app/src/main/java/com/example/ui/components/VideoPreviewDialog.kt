@@ -114,6 +114,7 @@ import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.example.domain.model.MediaType
 import com.example.player.SafiPlaybackService
+import com.example.player.StreamPlaybackHelper
 import com.example.ui.PreviewMediaTarget
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -722,6 +723,7 @@ private fun Media3InteractivePlayer(
     var isBuffering by remember { mutableStateOf(true) }
     var isEnded by remember { mutableStateOf(false) }
     var hasError by remember { mutableStateOf(false) }
+    var errorHttpCode by remember { mutableStateOf<Int?>(null) }
     var durationMs by remember { mutableLongStateOf(0L) }
     var positionMs by remember { mutableLongStateOf(0L) }
     var hasValidatedInitialSeek by remember(mediaUri) { mutableStateOf(initialPositionMs <= 0L) }
@@ -738,7 +740,7 @@ private fun Media3InteractivePlayer(
 
     val exoPlayer = remember(mediaUri) {
         try {
-            ExoPlayer.Builder(context).build().apply {
+            StreamPlaybackHelper.buildExoPlayerForUri(context, mediaUri).apply {
                 val item = MediaItem.Builder()
                     .setUri(mediaUri)
                     .setMediaMetadata(MediaMetadata.Builder().setTitle(title).build())
@@ -808,6 +810,7 @@ private fun Media3InteractivePlayer(
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
+                    errorHttpCode = StreamPlaybackHelper.extractHttpResponseCode(error)
                     hasError = true
                     isBuffering = false
                 }
@@ -987,9 +990,21 @@ private fun Media3InteractivePlayer(
                             modifier = Modifier.size(30.dp)
                         )
                         Text(
-                            text = if (strings.isArabic) "تعذر تشغيل المعاينة المباشرة" else "Unable to play media preview",
+                            text = when {
+                                errorHttpCode == 403 && strings.isArabic ->
+                                    "رفض خادم الفيديو تشغيل المعاينة مباشرة (403)"
+                                errorHttpCode == 403 ->
+                                    "Media preview rejected by server (403)"
+                                errorHttpCode != null && strings.isArabic ->
+                                    "تعذر تشغيل المعاينة المباشرة ($errorHttpCode)"
+                                errorHttpCode != null ->
+                                    "Unable to play media preview ($errorHttpCode)"
+                                strings.isArabic -> "تعذر تشغيل المعاينة المباشرة"
+                                else -> "Unable to play media preview"
+                            },
                             style = MaterialTheme.typography.bodySmall,
-                            color = if (isAudioOnly) MaterialTheme.colorScheme.onSurface else Color.White
+                            color = if (isAudioOnly) MaterialTheme.colorScheme.onSurface else Color.White,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
                         )
                     }
                 }

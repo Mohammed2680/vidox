@@ -176,6 +176,12 @@ class VideoExtractorService(
         }
 
         val platform = SocialPlatform.detectFromUrl(resolvedUrl)
+        if (platform == SocialPlatform.YOUTUBE) {
+            return ExtractionResult.Error(
+                message = "تحميل روابط يوتيوب غير مدعوم حالياً في VIDOX.",
+                suggestion = "يمكنك فتح الفيديو عبر تطبيق يوتيوب الرسمي أو لصق رابط من تيك توك أو إنستغرام أو فيسبوك أو X أو ريديت أو بنترست أو سناب شات أو ثريدز."
+            )
+        }
         onStageUpdate(ProtectionScanStage.EXTRACTING_MEDIA)
         onProgress(0.40f)
 
@@ -212,7 +218,7 @@ class VideoExtractorService(
             SocialPlatform.TIKTOK -> shortLinksExtractor.extractTikTok(resolvedUrl)
             SocialPlatform.X_TWITTER -> shortLinksExtractor.extractXTwitter(resolvedUrl)
             SocialPlatform.REDDIT -> shortLinksExtractor.extractReddit(resolvedUrl)
-            SocialPlatform.YOUTUBE -> youTubeExtractor.extract(resolvedUrl)
+            SocialPlatform.YOUTUBE -> null
             SocialPlatform.INSTAGRAM -> metaExtractor.extractInstagram(resolvedUrl)
             SocialPlatform.FACEBOOK -> metaExtractor.extractFacebook(resolvedUrl)
             SocialPlatform.THREADS -> metaExtractor.extractThreads(resolvedUrl)
@@ -274,7 +280,7 @@ class VideoExtractorService(
             errorMsg.contains("الاتصال") || errorMsg.contains("الشبكة") ->
                 "تحقق من اتصال الإنترنت ثم اضغط على «إعادة»."
             platform == SocialPlatform.DIRECT ->
-                "جرّب نسخ رابط من تيك توك أو إنستغرام أو يوتيوب أو X أو رابط مباشر ينتهي بـ .mp4."
+                "جرّب نسخ رابط من تيك توك أو إنستغرام أو فيسبوك أو X أو رابط مباشر ينتهي بـ .mp4."
             else ->
                 "تأكد من نسخ الرابط مباشرة من خيار المشاركة في المنصة وحاول مجدداً."
         }
@@ -307,16 +313,10 @@ class VideoExtractorService(
     suspend fun refreshYouTubeStream(
         sourceUrl: String,
         excludedClients: Set<String> = emptySet()
-    ): ExtractionResult = withContext(Dispatchers.IO) {
-        val cleanUrl = extractFirstUrl(sourceUrl)
-            ?: return@withContext ExtractionResult.Error("رابط يوتيوب غير صالح.")
-        val result = youTubeExtractor.extract(cleanUrl, excludedClients = excludedClients)
-        if (result.isSuccess) {
-            ExtractionResult.Success(result.getOrThrow())
-        } else {
-            ExtractionResult.Error(result.exceptionOrNull()?.message ?: "تعذر تحديث رابط يوتيوب.")
-        }
-    }
+    ): ExtractionResult = ExtractionResult.Error(
+        message = "تحميل روابط يوتيوب غير مدعوم حالياً في VIDOX.",
+        suggestion = "تم استبعاد تنزيل يوتيوب مؤقتاً مع إبقاء بقية المنصات المدعومة."
+    )
 
     suspend fun extractBatch(
         urls: List<String>,
@@ -392,26 +392,92 @@ class VideoExtractorService(
         video.copy(formats = updated)
     }
 
-    private fun probeContentLength(url: String): Long? {
+    private suspend fun validateOrSwitchYouTubeStream(
+        resolvedUrl: String,
+        initialVideo: ExtractedVideo
+    ): ExtractionResult {
+        val primaryUrl = initialVideo.formats.firstOrNull { !it.isAudioOnly }?.downloadUrl
+            ?: initialVideo.formats.firstOrNull()?.downloadUrl
+            ?: return ExtractionResult.Success(initialVideo)
+
+        var currentVideo = initialVideo
+        var currentUrl = primaryUrl
+        val excluded = mutableSetOf<String>()
+
+        repeat(3) {
+            if (!isExplicitlyForbiddenStream(currentUrl)) {
+                return ExtractionResult.Success(currentVideo)
+            }
+            val failedClient = YouTubeExtractor.extractClientParamFromStreamUrl(currentUrl)
+            if (failedClient == null || !excluded.add(failedClient)) {
+                return ExtractionResult.Error(
+                    message = "رفض خادم يوتيوب تشغيل أو تحميل هذا البث مباشرة (403).",
+                    suggestion = "يفرض يوتيوب قيوداً من الخادم على الروابط المباشرة غير الموثّقة (وقد يتفاقم الأمر مع VPN). جرّب إيقاف/تغيير VPN أو مشاهدة الفيديو وحفظه عبر تطبيق يوتيوب الرسمي."
+                )
+            }
+            val retryResult = youTubeExtractor.extract(resolvedUrl, excludedClients = excluded)
+            if (retryResult.isFailure) {
+                return ExtractionResult.Error(
+                    message = "رفض خادم يوتيوب تشغيل أو تحميل هذا البث مباشرة (403).",
+                    suggestion = "يفرض يوتيوب قيوداً من الخادم على الروابط المباشرة غير الموثّقة (وقد يتفاقم الأمر مع VPN). جرّب إيقاف/تغيير VPN أو مشاهدة الفيديو وحفظه عبر تطبيق يوتيوب الرسمي."
+                )
+            }
+            currentVideo = retryResult.getOrThrow()
+            currentUrl = currentVideo.formats.firstOrNull { !it.isAudioOnly }?.downloadUrl
+                ?: currentVideo.formats.firstOrNull()?.downloadUrl
+                ?: return ExtractionResult.Success(currentVideo)
+        }
+
+        return ExtractionResult.Error(
+            message = "رفض خادم يوتيوب تشغيل أو تحميل هذا البث مباشرة (403).",
+            suggestion = "يفرض يوتيوب قيوداً من الخادم على الروابط المباشرة غير الموثّقة (وقد يتفاقم الأمر مع VPN). جرّب إيقاف/تغيير VPN أو مشاهدة الفيديو وحفظه عبر تطبيق يوتيوب الرسمي."
+        )
+    }
+
+    internal fun isExplicitlyForbiddenStream(streamUrl: String): Boolean {
+        if (!YouTubeExtractor.isYouTubeStreamUrl(streamUrl)) return false
         return try {
-            val headReq = Request.Builder()
-                .url(url)
-                .head()
-                .header("User-Agent", DESKTOP_USER_AGENT)
-                .build()
-            probeClient.newCall(headReq).execute().use { resp ->
+            val reqBuilder = Request.Builder()
+                .url(streamUrl)
+                .get()
+                .header("Range", "bytes=0-0")
+                .header("Accept", "*/*")
+                .header("Accept-Encoding", "identity")
+            YouTubeExtractor.downloadHeadersForUrl(streamUrl).forEach { (k, v) ->
+                reqBuilder.header(k, v)
+            }
+            probeClient.newCall(reqBuilder.build()).execute().use { resp ->
+                resp.code == 403
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun probeContentLength(url: String): Long? {
+        val isYt = YouTubeExtractor.isYouTubeStreamUrl(url)
+        val headers = if (isYt) {
+            YouTubeExtractor.downloadHeadersForUrl(url)
+        } else {
+            mapOf("User-Agent" to DESKTOP_USER_AGENT)
+        }
+        return try {
+            val headBuilder = Request.Builder().url(url).head()
+            headers.forEach { (k, v) -> headBuilder.header(k, v) }
+            if (isYt) headBuilder.header("Accept-Encoding", "identity")
+            probeClient.newCall(headBuilder.build()).execute().use { resp ->
                 if (resp.isSuccessful) {
                     val len = resp.header("Content-Length")?.toLongOrNull()
                     if (len != null && len > 0L) return len
                 }
             }
-            val rangeReq = Request.Builder()
+            val rangeBuilder = Request.Builder()
                 .url(url)
                 .get()
                 .header("Range", "bytes=0-0")
-                .header("User-Agent", DESKTOP_USER_AGENT)
-                .build()
-            probeClient.newCall(rangeReq).execute().use { resp ->
+            headers.forEach { (k, v) -> rangeBuilder.header(k, v) }
+            if (isYt) rangeBuilder.header("Accept-Encoding", "identity")
+            probeClient.newCall(rangeBuilder.build()).execute().use { resp ->
                 val contentRange = resp.header("Content-Range")
                 val total = contentRange?.substringAfterLast("/")?.toLongOrNull()
                 if (total != null && total > 0L) return total

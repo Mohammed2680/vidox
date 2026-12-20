@@ -314,6 +314,11 @@ class DownloadRepository(
         description: String? = null,
         captionText: String? = null
     ) {
+        if (SocialPlatform.detectFromUrl(sourceUrl) == SocialPlatform.YOUTUBE ||
+            YouTubeExtractor.isYouTubeStreamUrl(downloadUrl)
+        ) {
+            throw IllegalStateException("تحميل روابط يوتيوب غير مدعوم حالياً في VIDOX.")
+        }
         val prefs = preferencesRepository.preferencesFlow.first()
 
         // Completely bypass adult content checks for exempted social media platforms (TikTok, Instagram,
@@ -658,66 +663,18 @@ class DownloadRepository(
                 title = record.title,
                 author = record.author
             )
-            val success = try {
-                executeDownloadAttempt(
-                    record = record,
-                    prefs = prefs,
-                    downloadUrl = record.downloadUrl,
-                    audioDownloadUrl = record.audioDownloadUrl,
-                    audioExtension = record.audioExtension,
-                    requiresAudioMerge = record.requiresAudioMerge,
-                    existingPartialPath = record.partialFilePath,
-                    onLastSyncUpdate = { lastDbSyncMs = it },
-                    getLastSyncMs = { lastDbSyncMs },
-                    onForegroundUpdate = onForegroundUpdate
-                )
-            } catch (e: Exception) {
-                val is403 = e.message?.contains("(403)") == true
-                val isYouTube = record.platform == SocialPlatform.YOUTUBE ||
-                    YouTubeExtractor.isYouTubeStreamUrl(record.downloadUrl)
-                if (!is403 || !isYouTube || e is CancellationException) {
-                    throw e
-                }
-                val refreshed = refreshYouTubeFormatForRetry(record) ?: throw e
-                assertAllowedForDownload(
-                    sourceUrl = record.sourceUrl,
-                    downloadUrl = refreshed.downloadUrl,
-                    title = record.title,
-                    author = record.author
-                )
-                mediaDownloader.deletePartialFile(record.partialFilePath)
-                dao.updateStreamUrls(
-                    id = record.id,
-                    downloadUrl = refreshed.downloadUrl,
-                    audioDownloadUrl = refreshed.audioDownloadUrl,
-                    audioExtension = refreshed.audioExtension,
-                    requiresAudioMerge = refreshed.requiresAudioMerge
-                )
-                _activeDownloads.update { current ->
-                    val existing = current[record.id] ?: return@update current
-                    current + (
-                        record.id to existing.copy(
-                            progressFraction = 0f,
-                            downloadedBytes = 0L,
-                            speedBytesPerSec = 0L,
-                            etaSeconds = null
-                        )
-                    )
-                }
-                lastDbSyncMs = 0L
-                executeDownloadAttempt(
-                    record = record,
-                    prefs = prefs,
-                    downloadUrl = refreshed.downloadUrl,
-                    audioDownloadUrl = refreshed.audioDownloadUrl,
-                    audioExtension = refreshed.audioExtension,
-                    requiresAudioMerge = refreshed.requiresAudioMerge,
-                    existingPartialPath = null,
-                    onLastSyncUpdate = { lastDbSyncMs = it },
-                    getLastSyncMs = { lastDbSyncMs },
-                    onForegroundUpdate = onForegroundUpdate
-                )
-            }
+            val success = executeDownloadAttempt(
+                record = record,
+                prefs = prefs,
+                downloadUrl = record.downloadUrl,
+                audioDownloadUrl = record.audioDownloadUrl,
+                audioExtension = record.audioExtension,
+                requiresAudioMerge = record.requiresAudioMerge,
+                existingPartialPath = record.partialFilePath,
+                onLastSyncUpdate = { lastDbSyncMs = it },
+                getLastSyncMs = { lastDbSyncMs },
+                onForegroundUpdate = onForegroundUpdate
+            )
 
             dao.updateCompletion(
                 id = record.id,
@@ -822,25 +779,6 @@ class DownloadRepository(
                 }
             }
         )
-    }
-
-    private suspend fun refreshYouTubeFormatForRetry(
-        record: DownloadRecordEntity
-    ): MediaFormatOption? {
-        val failedClient = YouTubeExtractor.extractClientParamFromStreamUrl(record.downloadUrl)
-        val excluded = setOfNotNull(failedClient)
-        var refreshResult = extractorService.refreshYouTubeStream(
-            sourceUrl = record.sourceUrl,
-            excludedClients = excluded
-        )
-        if (refreshResult !is VideoExtractorService.ExtractionResult.Success && excluded.isNotEmpty()) {
-            refreshResult = extractorService.refreshYouTubeStream(
-                sourceUrl = record.sourceUrl,
-                excludedClients = emptySet()
-            )
-        }
-        val video = (refreshResult as? VideoExtractorService.ExtractionResult.Success)?.video ?: return null
-        return selectMatchingRefreshedFormat(record, video.formats)
     }
 
     fun pauseDownload(recordId: Long) {

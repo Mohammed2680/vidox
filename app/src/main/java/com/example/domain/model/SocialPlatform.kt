@@ -6,7 +6,8 @@ enum class SocialPlatform(
     val arabicName: String,
     val englishName: String,
     val accentColor: Color,
-    val domains: List<String>
+    val domains: List<String>,
+    val isDownloadSupported: Boolean = true
 ) {
     TIKTOK(
         arabicName = "تيك توك",
@@ -24,7 +25,8 @@ enum class SocialPlatform(
         arabicName = "يوتيوب",
         englishName = "YouTube",
         accentColor = Color(0xFFFF3B30),
-        domains = listOf("youtube.com", "youtu.be", "youtube-nocookie.com")
+        domains = listOf("youtube.com", "youtu.be", "youtube-nocookie.com"),
+        isDownloadSupported = false
     ),
     X_TWITTER(
         arabicName = "منصة X",
@@ -70,6 +72,9 @@ enum class SocialPlatform(
     );
 
     companion object {
+        val supportedForDownload: List<SocialPlatform>
+            get() = entries.filter { it != DIRECT && it.isDownloadSupported }
+
         fun detectFromUrl(url: String): SocialPlatform {
             val host = extractHost(url) ?: return DIRECT
             return entries.firstOrNull { platform ->

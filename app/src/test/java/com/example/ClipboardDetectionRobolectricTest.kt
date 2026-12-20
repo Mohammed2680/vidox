@@ -112,11 +112,11 @@ class ClipboardDetectionRobolectricTest {
         assertEquals(SocialPlatform.TIKTOK, tikTok?.platform)
 
         val sharedSnippet = ClipboardUrlValidator.validateSupportedMediaUrl(
-            "شاهد هذا الفيديو الرائع https://youtu.be/dQw4w9WgXcQ!"
+            "شاهد هذا الفيديو الرائع https://www.instagram.com/reel/C12345678!"
         )
         assertNotNull(sharedSnippet)
-        assertEquals("https://youtu.be/dQw4w9WgXcQ", sharedSnippet?.url)
-        assertEquals(SocialPlatform.YOUTUBE, sharedSnippet?.platform)
+        assertEquals("https://www.instagram.com/reel/C12345678", sharedSnippet?.url)
+        assertEquals(SocialPlatform.INSTAGRAM, sharedSnippet?.platform)
 
         val schemeLess = ClipboardUrlValidator.validateSupportedMediaUrl("vm.tiktok.com/YSJJPGLfSv/")
         assertNotNull(schemeLess)

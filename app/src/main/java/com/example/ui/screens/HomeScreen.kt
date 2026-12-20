@@ -605,7 +605,7 @@ private fun LinkInputCard(
 @Composable
 private fun SupportedPlatformsSection() {
     val isArabic = LocalAppStrings.current.isArabic
-    val platforms = SocialPlatform.entries.filter { it != SocialPlatform.DIRECT }
+    val platforms = SocialPlatform.supportedForDownload
     Card(
         modifier = Modifier
             .fillMaxWidth()

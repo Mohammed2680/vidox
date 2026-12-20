@@ -93,6 +93,7 @@ import com.example.domain.model.MediaFormatOption
 import com.example.domain.model.MediaType
 import com.example.domain.model.QualityUtils
 import com.example.domain.model.buildAudioDownloadOptions
+import com.example.player.StreamPlaybackHelper
 import com.example.ui.ExtractionUiState
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -359,6 +360,7 @@ private fun PopupErrorContent(
     onDismiss: () -> Unit
 ) {
     val strings = LocalAppStrings.current
+    val isUnsupported = message.contains("غير مدعوم حالياً") || message.contains("not currently supported", ignoreCase = true)
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -382,7 +384,12 @@ private fun PopupErrorContent(
                     modifier = Modifier.size(26.dp)
                 )
                 Text(
-                    text = if (strings.isArabic) "تعذر استخراج الوسائط" else "Extraction Failed",
+                    text = when {
+                        isUnsupported && strings.isArabic -> "غير مدعوم حالياً"
+                        isUnsupported -> "Not Currently Supported"
+                        strings.isArabic -> "تعذر استخراج الوسائط"
+                        else -> "Extraction Failed"
+                    },
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.error
                 )
@@ -399,20 +406,24 @@ private fun PopupErrorContent(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Button(
-                    onClick = onRetry,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp)
-                        .testTag("popup_retry_button")
-                ) {
-                    Icon(VidoxIcons.Refresh, contentDescription = null, modifier = Modifier.size(VidoxTokens.IconSm))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(strings.retry)
+                if (!isUnsupported) {
+                    Button(
+                        onClick = onRetry,
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("popup_retry_button")
+                    ) {
+                        Icon(VidoxIcons.Refresh, contentDescription = null, modifier = Modifier.size(VidoxTokens.IconSm))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(strings.retry)
+                    }
                 }
                 OutlinedButton(
                     onClick = onDismiss,
-                    modifier = Modifier.height(48.dp)
+                    modifier = Modifier
+                        .then(if (isUnsupported) Modifier.fillMaxWidth() else Modifier)
+                        .height(48.dp)
                 ) {
                     Text(if (strings.isArabic) "إغلاق" else "Close")
                 }
@@ -1009,15 +1020,17 @@ private fun InlineExoPlayerView(
     var isPlaying by remember { mutableStateOf(true) }
     var isBuffering by remember { mutableStateOf(true) }
     var hasError by remember { mutableStateOf(false) }
+    var errorHttpCode by remember { mutableStateOf<Int?>(null) }
     var isMuted by remember { mutableStateOf(false) }
     var posMs by remember { mutableLongStateOf(0L) }
     var durMs by remember { mutableLongStateOf(0L) }
 
     val exoPlayer = remember(streamUrl) {
         try {
-            ExoPlayer.Builder(context).build().apply {
+            val uri = Uri.parse(streamUrl)
+            StreamPlaybackHelper.buildExoPlayerForUri(context, uri).apply {
                 val item = MediaItem.Builder()
-                    .setUri(Uri.parse(streamUrl))
+                    .setUri(uri)
                     .setMediaMetadata(MediaMetadata.Builder().setTitle(title).build())
                     .build()
                 setMediaItem(item)
@@ -1048,6 +1061,7 @@ private fun InlineExoPlayerView(
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
+                    errorHttpCode = StreamPlaybackHelper.extractHttpResponseCode(error)
                     hasError = true
                     isBuffering = false
                 }
@@ -1113,9 +1127,21 @@ private fun InlineExoPlayerView(
             ) {
                 Icon(VidoxIcons.Error, contentDescription = null, tint = MaterialTheme.colorScheme.error)
                 Text(
-                    text = if (strings.isArabic) "تعذر تشغيل المعاينة المباشرة" else "Unable to play preview stream",
+                    text = when {
+                        errorHttpCode == 403 && strings.isArabic ->
+                            "رفض خادم الفيديو تشغيل المعاينة مباشرة (403)"
+                        errorHttpCode == 403 ->
+                            "Preview stream rejected by server (403)"
+                        errorHttpCode != null && strings.isArabic ->
+                            "تعذر تشغيل المعاينة المباشرة ($errorHttpCode)"
+                        errorHttpCode != null ->
+                            "Unable to play preview stream ($errorHttpCode)"
+                        strings.isArabic -> "تعذر تشغيل المعاينة المباشرة"
+                        else -> "Unable to play preview stream"
+                    },
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color.White
+                    color = Color.White,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
                 )
             }
         }

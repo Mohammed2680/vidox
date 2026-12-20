@@ -4,7 +4,7 @@
     <string name="nav_home">التحميل</string>
     <string name="nav_library">المكتبة</string>
     <string name="nav_settings">الإعدادات</string>
-    <string name="paste_hint">الصق رابط الفيديو هنا (تيك توك، إنستغرام، يوتيوب، X...)</string>
+    <string name="paste_hint">الصق رابط الفيديو هنا (تيك توك، إنستغرام، فيسبوك، X...)</string>
     <string name="btn_paste">لصق</string>
     <string name="btn_analyze">استخراج الفيديو</string>
     <string name="btn_clear">مسح</string>
@@ -34,7 +34,7 @@
     <string name="settings_auto_paste_desc">يكتشف الروابط المنسوخة في الحافظة فوراً</string>
     <string name="settings_theme">المظهر</string>
     <string name="settings_cobalt_endpoint">خادم الاستخراج (Cobalt API)</string>
-    <string name="settings_cobalt_endpoint_desc">يُستخدم للمنصات الإضافية مثل إنستغرام ويوتيوب وفيسبوك</string>
+    <string name="settings_cobalt_endpoint_desc">يُستخدم للمنصات الإضافية مثل إنستغرام وفيسبوك</string>
     <string name="settings_clear_history">مسح سجل المكتبة</string>
     <string name="error_empty_url">يرجى إدخال أو لصق رابط فيديو صالح أولاً.</string>
     <string name="error_invalid_url">الرابط المدخل غير صالح. تأكد من نسخه بشكل صحيح.</string>

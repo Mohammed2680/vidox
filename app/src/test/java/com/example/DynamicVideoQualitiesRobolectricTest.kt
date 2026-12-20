@@ -359,8 +359,8 @@ class DynamicVideoQualitiesRobolectricTest {
         )
 
         val video = ExtractedVideo(
-            sourceUrl = "https://www.youtube.com/watch?v=exact4k",
-            platform = SocialPlatform.YOUTUBE,
+            sourceUrl = "https://www.tiktok.com/@tester/video/7400000000000000400",
+            platform = SocialPlatform.TIKTOK,
             title = "Exact 4K Test",
             author = "Tester",
             formats = listOf(

@@ -675,7 +675,7 @@ fun LibraryScreen(
                                 )
                             )
                         }
-                        val platforms = listOf<SocialPlatform?>(null) + SocialPlatform.entries.filter { it != SocialPlatform.DIRECT }
+                        val platforms = listOf<SocialPlatform?>(null) + SocialPlatform.supportedForDownload
                         items(platforms) { platform ->
                             val isSelected = uiState.selectedPlatformFilter == platform
                             FilterChip(

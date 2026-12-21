@@ -102,7 +102,7 @@ class MainViewModel(
         repository.preferencesFlow
     ) { ctrl, active, records, history, prefs ->
         val detected = if (ctrl.urlInput.contains("http", ignoreCase = true) || ctrl.urlInput.contains(".")) {
-            SocialPlatform.detectFromUrl(ctrl.urlInput)
+            SocialPlatform.detectFromUrl(ctrl.urlInput).takeIf { it.isDownloadSupported }
         } else {
             null
         }

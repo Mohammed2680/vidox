@@ -10,6 +10,7 @@ import com.example.domain.model.ExtractedVideo
 import com.example.domain.model.MediaFormatOption
 import com.example.domain.model.MediaType
 import com.example.domain.model.SocialPlatform
+import com.example.domain.model.YouTubeUrlPolicy
 import com.example.protection.ProtectionScanStage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -77,6 +78,15 @@ class VideoExtractorService(
         onStageUpdate: (ProtectionScanStage) -> Unit = {},
         onProgress: (Float) -> Unit = {}
     ): ExtractionResult = withContext(Dispatchers.IO) {
+        if (YouTubeUrlPolicy.containsYouTubeUrl(rawInput) ||
+            (!resolvedUrlHint.isNullOrBlank() && YouTubeUrlPolicy.containsYouTubeUrl(resolvedUrlHint))
+        ) {
+            return@withContext ExtractionResult.Error(
+                message = YouTubeUrlPolicy.UNSUPPORTED_MESSAGE_AR,
+                suggestion = null
+            )
+        }
+
         val cleanUrl = extractFirstUrl(rawInput)
             ?: return@withContext ExtractionResult.Error(
                 message = "الرابط المدخل غير صالح أو غير مكتمل.",
@@ -176,10 +186,10 @@ class VideoExtractorService(
         }
 
         val platform = SocialPlatform.detectFromUrl(resolvedUrl)
-        if (platform == SocialPlatform.YOUTUBE) {
+        if (platform == SocialPlatform.YOUTUBE || YouTubeUrlPolicy.containsYouTubeUrl(resolvedUrl)) {
             return ExtractionResult.Error(
-                message = "تحميل روابط يوتيوب غير مدعوم حالياً في VIDOX.",
-                suggestion = "يمكنك فتح الفيديو عبر تطبيق يوتيوب الرسمي أو لصق رابط من تيك توك أو إنستغرام أو فيسبوك أو X أو ريديت أو بنترست أو سناب شات أو ثريدز."
+                message = YouTubeUrlPolicy.UNSUPPORTED_MESSAGE_AR,
+                suggestion = null
             )
         }
         onStageUpdate(ProtectionScanStage.EXTRACTING_MEDIA)
@@ -314,8 +324,8 @@ class VideoExtractorService(
         sourceUrl: String,
         excludedClients: Set<String> = emptySet()
     ): ExtractionResult = ExtractionResult.Error(
-        message = "تحميل روابط يوتيوب غير مدعوم حالياً في VIDOX.",
-        suggestion = "تم استبعاد تنزيل يوتيوب مؤقتاً مع إبقاء بقية المنصات المدعومة."
+        message = YouTubeUrlPolicy.UNSUPPORTED_MESSAGE_AR,
+        suggestion = null
     )
 
     suspend fun extractBatch(

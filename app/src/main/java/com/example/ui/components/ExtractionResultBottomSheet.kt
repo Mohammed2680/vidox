@@ -218,6 +218,7 @@ fun ExtractionResultBottomSheet(
                     )
                     is ExtractionUiState.Blocked -> PopupBlockedContent(onDismiss = onDismiss)
                     is ExtractionUiState.Error -> PopupErrorContent(
+                        title = state.title,
                         message = state.message,
                         suggestion = state.suggestion,
                         onRetry = onRetry,
@@ -354,13 +355,16 @@ private fun PopupBlockedContent(onDismiss: () -> Unit) {
 
 @Composable
 private fun PopupErrorContent(
+    title: String? = null,
     message: String,
     suggestion: String?,
     onRetry: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val strings = LocalAppStrings.current
-    val isUnsupported = message.contains("غير مدعوم حالياً") || message.contains("not currently supported", ignoreCase = true)
+    val isUnsupported = title == com.example.domain.model.YouTubeUrlPolicy.UNSUPPORTED_TITLE_EN ||
+        title == com.example.domain.model.YouTubeUrlPolicy.UNSUPPORTED_TITLE_AR ||
+        com.example.domain.model.YouTubeUrlPolicy.isUnsupportedYouTubeMessage(message)
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -385,13 +389,14 @@ private fun PopupErrorContent(
                 )
                 Text(
                     text = when {
-                        isUnsupported && strings.isArabic -> "غير مدعوم حالياً"
-                        isUnsupported -> "Not Currently Supported"
+                        !title.isNullOrBlank() -> title
+                        isUnsupported -> com.example.domain.model.YouTubeUrlPolicy.title(strings.isArabic)
                         strings.isArabic -> "تعذر استخراج الوسائط"
                         else -> "Extraction Failed"
                     },
                     style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.error
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.testTag("popup_error_title")
                 )
             }
             Text(text = message, style = MaterialTheme.typography.bodyMedium)

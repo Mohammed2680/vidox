@@ -25,7 +25,7 @@ enum class SocialPlatform(
         arabicName = "يوتيوب",
         englishName = "YouTube",
         accentColor = Color(0xFFFF3B30),
-        domains = listOf("youtube.com", "youtu.be", "youtube-nocookie.com"),
+        domains = listOf("youtube.com", "youtu.be", "youtube-nocookie.com", "music.youtube.com"),
         isDownloadSupported = false
     ),
     X_TWITTER(

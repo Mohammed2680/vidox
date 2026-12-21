@@ -105,14 +105,15 @@ class UiUxPolishAndAccessibilityRobolectricTest {
         }
         composeTestRule.waitForIdle()
 
-        // Supported platforms FlowRow renders all platforms on narrow 320dp phone
-        SocialPlatform.entries
-            .filter { it != SocialPlatform.DIRECT }
+        // Supported platforms FlowRow renders all 8 supported platforms and excludes YouTube
+        SocialPlatform.supportedForDownload
             .forEach { platform ->
                 composeTestRule.onNodeWithTag("supported_platform_${platform.name}")
                     .performScrollTo()
                     .assertIsDisplayed()
             }
+        composeTestRule.onNodeWithTag("supported_platform_${SocialPlatform.YOUTUBE.name}")
+            .assertDoesNotExist()
 
         // Primary action touch target >= 48dp
         composeTestRule.onNodeWithTag("extract_button").performScrollTo().assertHeightIsAtLeast(48.dp)
@@ -463,9 +464,8 @@ class UiUxPolishAndAccessibilityRobolectricTest {
         composeTestRule.onNodeWithText("بدون علامة مائية").assertDoesNotExist()
         composeTestRule.onNodeWithText("No Watermark").assertDoesNotExist()
 
-        // Every platform renders icon-only (zero platform text names) with TalkBack contentDescription
-        SocialPlatform.entries
-            .filter { it != SocialPlatform.DIRECT }
+        // Every supported platform renders icon-only (zero platform text names) with TalkBack contentDescription
+        SocialPlatform.supportedForDownload
             .forEach { platform ->
                 composeTestRule.onNodeWithTag("supported_platform_${platform.name}")
                     .performScrollTo()
@@ -475,6 +475,10 @@ class UiUxPolishAndAccessibilityRobolectricTest {
                 composeTestRule.onNodeWithText(platform.arabicName).assertDoesNotExist()
                 composeTestRule.onNodeWithText(platform.englishName).assertDoesNotExist()
             }
+        composeTestRule.onNodeWithTag("supported_platform_${SocialPlatform.YOUTUBE.name}")
+            .assertDoesNotExist()
+        composeTestRule.onNodeWithContentDescription(SocialPlatform.YOUTUBE.arabicName)
+            .assertDoesNotExist()
     }
 
     @Test

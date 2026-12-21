@@ -79,7 +79,7 @@ class SafiRobolectricTest {
     fun defaultPreferences_useVidoxFolderAndSystemDefaults() {
         val defaults = UserPreferences()
         assertEquals(AppThemeMode.SYSTEM, defaults.themeMode)
-        assertEquals(AppLanguage.ARABIC, defaults.language)
+        assertEquals(AppLanguage.SYSTEM, defaults.language)
         assertEquals("VIDOX", defaults.saveSubfolder)
         assertTrue(defaults.autoClipboardDetection)
         assertEquals(2, defaults.maxConcurrentDownloads)

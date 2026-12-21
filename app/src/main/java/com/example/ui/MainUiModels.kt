@@ -39,7 +39,8 @@ sealed class ExtractionUiState {
     ) : ExtractionUiState()
     data class Error(
         val message: String,
-        val suggestion: String? = null
+        val suggestion: String? = null,
+        val title: String? = null
     ) : ExtractionUiState()
 }
 

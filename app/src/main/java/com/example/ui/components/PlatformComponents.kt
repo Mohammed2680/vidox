@@ -217,6 +217,7 @@ fun PlatformBadge(
     platform: SocialPlatform,
     modifier: Modifier = Modifier
 ) {
+    if (!platform.isDownloadSupported) return
     val isArabic = LocalAppStrings.current.isArabic
     Surface(
         modifier = modifier,

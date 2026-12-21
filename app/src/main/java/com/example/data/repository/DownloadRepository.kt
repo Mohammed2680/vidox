@@ -9,6 +9,7 @@ import androidx.work.ListenableWorker
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
+import com.example.data.local.AppLanguage
 import com.example.data.local.DownloadRecordDao
 import com.example.data.local.DownloadRecordEntity
 import com.example.data.local.DownloadStatus
@@ -32,6 +33,7 @@ import com.example.domain.model.ExtractedVideo
 import com.example.domain.model.MediaFormatOption
 import com.example.domain.model.MediaType
 import com.example.domain.model.SocialPlatform
+import com.example.domain.model.YouTubeUrlPolicy
 import com.example.protection.ContentProtectionEngine
 import com.example.protection.ContentSafetyClassification
 import com.example.protection.DetectionSource
@@ -122,6 +124,15 @@ class DownloadRepository(
         onStageUpdate: (ProtectionScanStage) -> Unit = {},
         onProgress: (Float) -> Unit = {}
     ): VideoExtractorService.ExtractionResult {
+        if (YouTubeUrlPolicy.containsYouTubeUrl(rawInput) ||
+            (!resolvedUrlHint.isNullOrBlank() && YouTubeUrlPolicy.containsYouTubeUrl(resolvedUrlHint))
+        ) {
+            val prefs = preferencesRepository.preferencesFlow.first()
+            return VideoExtractorService.ExtractionResult.Error(
+                message = YouTubeUrlPolicy.message(prefs.language.isArabic),
+                suggestion = null
+            )
+        }
         val result = extractorService.extractVideo(
             rawInput = rawInput,
             resolvedUrlHint = resolvedUrlHint,
@@ -167,6 +178,12 @@ class DownloadRepository(
         onProgress: (Float) -> Unit = {}
     ): ProtectedExtractionResult {
         val prefs = preferencesRepository.preferencesFlow.first()
+        if (YouTubeUrlPolicy.containsYouTubeUrl(rawInput)) {
+            return ProtectedExtractionResult.Error(
+                message = YouTubeUrlPolicy.message(prefs.language.isArabic),
+                suggestion = null
+            )
+        }
         val firstUrl = extractorService.extractAllUrls(rawInput).firstOrNull() ?: rawInput.trim()
         var resolvedUrlHint: String? = null
 
@@ -314,12 +331,14 @@ class DownloadRepository(
         description: String? = null,
         captionText: String? = null
     ) {
+        val prefs = preferencesRepository.preferencesFlow.first()
         if (SocialPlatform.detectFromUrl(sourceUrl) == SocialPlatform.YOUTUBE ||
+            YouTubeUrlPolicy.containsYouTubeUrl(sourceUrl) ||
+            YouTubeUrlPolicy.containsYouTubeUrl(downloadUrl) ||
             YouTubeExtractor.isYouTubeStreamUrl(downloadUrl)
         ) {
-            throw IllegalStateException("تحميل روابط يوتيوب غير مدعوم حالياً في VIDOX.")
+            throw IllegalStateException(YouTubeUrlPolicy.message(prefs.language.isArabic))
         }
-        val prefs = preferencesRepository.preferencesFlow.first()
 
         // Completely bypass adult content checks for exempted social media platforms (TikTok, Instagram,
         // Facebook, YouTube, Snapchat, Reddit, Threads, Pinterest, and other non-X non-adult URLs).

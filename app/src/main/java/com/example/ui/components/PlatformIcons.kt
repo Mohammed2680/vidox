@@ -49,7 +49,7 @@ fun PlatformBrandIcon(
         SocialPlatform.X_TWITTER -> Color(0xFF0F141B)
         SocialPlatform.THREADS -> Color(0xFF101318)
         SocialPlatform.SNAPCHAT -> Color(0xFFFFFC00)
-        SocialPlatform.YOUTUBE -> Color(0xFFFF0000)
+        SocialPlatform.YOUTUBE -> MaterialTheme.colorScheme.surfaceContainerHighest
         SocialPlatform.FACEBOOK -> Color(0xFF1877F2)
         SocialPlatform.REDDIT -> Color(0xFFFF4500)
         SocialPlatform.PINTEREST -> Color(0xFFE60023)
@@ -73,12 +73,12 @@ fun PlatformBrandIcon(
         color = containerBg,
         border = borderStroke
     ) {
-        if (platform == SocialPlatform.DIRECT) {
+        if (platform == SocialPlatform.DIRECT || !platform.isDownloadSupported) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Icon(
                     imageVector = VidoxIcons.Link,
                     contentDescription = null,
-                    tint = Color.White,
+                    tint = if (platform == SocialPlatform.DIRECT) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(size * 0.52f)
                 )
             }
@@ -91,14 +91,13 @@ fun PlatformBrandIcon(
                 when (platform) {
                     SocialPlatform.INSTAGRAM -> drawInstagramGlyph()
                     SocialPlatform.TIKTOK -> drawTikTokGlyph()
-                    SocialPlatform.YOUTUBE -> drawYouTubeGlyph()
                     SocialPlatform.X_TWITTER -> drawXGlyph()
                     SocialPlatform.FACEBOOK -> drawFacebookGlyph()
                     SocialPlatform.REDDIT -> drawRedditGlyph()
                     SocialPlatform.THREADS -> drawThreadsGlyph()
                     SocialPlatform.PINTEREST -> drawPinterestGlyph()
                     SocialPlatform.SNAPCHAT -> drawSnapchatGlyph()
-                    SocialPlatform.DIRECT -> Unit
+                    SocialPlatform.YOUTUBE, SocialPlatform.DIRECT -> Unit
                 }
             }
         }
@@ -188,18 +187,6 @@ private fun DrawScope.drawTikTokGlyph() {
     drawNote(-w * 0.055f, -h * 0.035f, Color(0xFF00F2EA))
     drawNote(w * 0.055f, h * 0.035f, Color(0xFFFE2C55))
     drawNote(0f, 0f, Color.White)
-}
-
-private fun DrawScope.drawYouTubeGlyph() {
-    val w = size.width
-    val h = size.height
-    val path = Path().apply {
-        moveTo(w * 0.38f, h * 0.25f)
-        lineTo(w * 0.74f, h * 0.50f)
-        lineTo(w * 0.38f, h * 0.75f)
-        close()
-    }
-    drawPath(path = path, color = Color.White)
 }
 
 private fun DrawScope.drawXGlyph() {

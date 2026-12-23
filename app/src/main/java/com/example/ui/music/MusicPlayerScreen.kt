@@ -404,6 +404,8 @@ fun MusicPlayerScreen(
             spectrum = spectrum,
             isPlaying = state.isPlaying,
             activeVisualizerStyle = state.effectiveVisualizerStyle,
+            playbackPositionMs = state.positionMs,
+            playbackDurationMs = state.durationMs.coerceAtLeast(state.currentTrack?.durationMs ?: 0L),
             onVisualizerModeChange = onVisualizerModeChange,
             onSelectManualStyle = onSelectManualVisualizerStyle,
             onSettingsChange = onSettingsChange,
@@ -546,6 +548,8 @@ private fun NowPlayingContent(
                     enabled = state.settings.visualizerEnabled,
                     isPlaying = state.isPlaying,
                     config = state.settings.renderConfig(),
+                    playbackPositionMs = safePos,
+                    playbackDurationMs = totalMs,
                     accessibilityLabel = if (isArabic) "مُحلّل الطيف الصوتي" else "Audio spectrum visualizer"
                 )
                 val activeStyle = state.effectiveVisualizerStyle

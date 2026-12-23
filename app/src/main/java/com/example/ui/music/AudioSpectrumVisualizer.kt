@@ -1,10 +1,13 @@
 package com.example.ui.music
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -12,6 +15,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -20,11 +24,15 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.player.music.SpectrumSnapshot
 import com.example.player.music.VisualizerPalette
 import com.example.player.music.VisualizerRenderConfig
 import com.example.player.music.VisualizerStyle
+import com.example.ui.theme.JetBrainsMonoFontFamily
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.max
@@ -33,7 +41,7 @@ import kotlin.math.sin
 
 /**
  * Pure Jetpack Compose Canvas visualizer rendering real FFT magnitudes and PCM waveforms
- * across all 61 selectable styles. Completely decoupled from audio FFT calculation.
+ * across all 62 selectable styles. Completely decoupled from audio FFT calculation.
  */
 @Composable
 fun AudioSpectrumVisualizer(
@@ -44,6 +52,8 @@ fun AudioSpectrumVisualizer(
     isPlaying: Boolean,
     modifier: Modifier = Modifier,
     config: VisualizerRenderConfig = VisualizerRenderConfig(),
+    playbackPositionMs: Long = 0L,
+    playbackDurationMs: Long = 0L,
     accessibilityLabel: String = "Audio spectrum visualizer"
 ) {
     val baseStart = remember(palette) { Color(palette.startColorHex) }
@@ -51,13 +61,23 @@ fun AudioSpectrumVisualizer(
     val baseEnd = remember(palette) { Color(palette.endColorHex) }
     val baseAccent = remember(palette) { Color(palette.accentHex) }
     val idleTrackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+    val progressFraction = if (playbackDurationMs > 0L) {
+        (playbackPositionMs.toFloat() / playbackDurationMs.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+    val hasActiveEnergy = isPlaying && (
+        snapshot.bands.any { it > 0.008f } || snapshot.waveform.any { kotlin.math.abs(it) > 0.008f }
+    )
+    val phase = if (config.dynamicColorEnabled && hasActiveEnergy) {
+        (((snapshot.timestampMs / 45L) % 360L) + snapshot.bassEnergy * 42f)
+    } else 0f
 
-    Canvas(
-        modifier = modifier
-            .fillMaxSize()
-            .testTag("audio_spectrum_visualizer_${style.name}")
-            .semantics { contentDescription = accessibilityLabel }
-    ) {
+    val canvasBlock: @Composable (Modifier) -> Unit = { canvasModifier ->
+        Canvas(
+            modifier = canvasModifier
+                .fillMaxSize()
+                .testTag("audio_spectrum_visualizer_${style.name}")
+                .semantics { contentDescription = accessibilityLabel }
+        ) {
         if (!enabled) {
             drawLine(
                 color = idleTrackColor,
@@ -72,11 +92,7 @@ fun AudioSpectrumVisualizer(
         val bands = snapshot.bands
         val peaks = snapshot.peaks
         val waveform = snapshot.waveform
-        val hasEnergy = isPlaying && (bands.any { it > 0.008f } || waveform.any { kotlin.math.abs(it) > 0.008f })
-
-        val phase = if (config.dynamicColorEnabled && hasEnergy) {
-            (((snapshot.timestampMs / 45L) % 360L) + snapshot.bassEnergy * 42f)
-        } else 0f
+        val hasEnergy = hasActiveEnergy
 
         val startColor = if (phase != 0f) shiftDynamicColor(baseStart, phase) else baseStart
         val midColor = if (phase != 0f) shiftDynamicColor(baseMid, phase) else baseMid
@@ -178,6 +194,14 @@ fun AudioSpectrumVisualizer(
             )
             VisualizerStyle.REACTOR_CORE -> drawReactorCore(
                 bands, scaledBass, scaledMid, scaledTreble, startColor, midColor, endColor, accentColor, config, hasEnergy
+            )
+            VisualizerStyle.RADIAL_TIMER_RING -> drawRadialTimerRing(
+                bands = bands,
+                bass = scaledBass,
+                progressFraction = progressFraction,
+                config = config,
+                hasEnergy = hasEnergy,
+                phaseShiftDeg = phase
             )
 
             // --- 3D ---
@@ -293,6 +317,47 @@ fun AudioSpectrumVisualizer(
                 bands, scaledBass, startColor, midColor, endColor, accentColor, hasEnergy
             )
         }
+        }
+    }
+
+    if (style == VisualizerStyle.RADIAL_TIMER_RING && enabled) {
+        BoxWithConstraints(
+            modifier = modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center
+        ) {
+            canvasBlock(Modifier.fillMaxSize())
+            val minDimDp = minOf(maxWidth, maxHeight)
+            if (minDimDp >= 44.dp) {
+                val fontSizeSp = (minDimDp.value * 0.145f).coerceIn(8.5f, 34f).sp
+                val glowActive = !config.performanceMode && config.glowIntensity > 0.05f
+                val shadowColor = if (glowActive) {
+                    radialTimerRingColor(progressFraction, phase).copy(alpha = 0.78f)
+                } else {
+                    Color.Transparent
+                }
+                Text(
+                    text = formatRadialTimerText(playbackPositionMs),
+                    style = TextStyle(
+                        fontFamily = JetBrainsMonoFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = fontSizeSp,
+                        color = Color.White,
+                        fontFeatureSettings = "tnum",
+                        shadow = if (glowActive) {
+                            Shadow(
+                                color = shadowColor,
+                                offset = Offset.Zero,
+                                blurRadius = (fontSizeSp.value * 0.7f).coerceAtLeast(4f)
+                            )
+                        } else null
+                    ),
+                    maxLines = 1,
+                    modifier = Modifier.testTag("radial_timer_counter")
+                )
+            }
+        }
+    } else {
+        canvasBlock(modifier)
     }
 }
 

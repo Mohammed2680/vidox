@@ -263,6 +263,10 @@ enum class VisualizerStyle(
         "Reactor Core", "قلب المفاعل", VisualizerCategory.CIRCULAR,
         "Pulsing sci-fi energy core with power segments", "مفاعل طاقة دائري نابض بحلقات ضوئية"
     ),
+    RADIAL_TIMER_RING(
+        "Radial Timer Ring", "حلقة الطيف والعداد", VisualizerCategory.CIRCULAR,
+        "Glowing cyan-to-purple ring, dots, bars & timer", "حلقة نيون متدرجة مع عداد زمني وأعمدة ونقاط متفاعلة"
+    ),
 
     // --- 3D ---
     EQUALIZER_3D(

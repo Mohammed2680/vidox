@@ -92,6 +92,8 @@ fun MusicEqualizerSheet(
     spectrum: SpectrumSnapshot = SpectrumSnapshot(),
     isPlaying: Boolean = false,
     activeVisualizerStyle: VisualizerStyle = settings.visualizerStyle,
+    playbackPositionMs: Long = 0L,
+    playbackDurationMs: Long = 0L,
     onVisualizerModeChange: (VisualizerSelectionMode) -> Unit = {},
     onSelectManualStyle: (VisualizerStyle) -> Unit = {},
     onSettingsChange: (MusicAudioSettings) -> Unit,
@@ -200,6 +202,8 @@ fun MusicEqualizerSheet(
                         activeVisualizerStyle = activeVisualizerStyle,
                         spectrum = spectrum,
                         isPlaying = isPlaying,
+                        playbackPositionMs = playbackPositionMs,
+                        playbackDurationMs = playbackDurationMs,
                         isArabic = isArabic,
                         onVisualizerModeChange = onVisualizerModeChange,
                         onSelectManualStyle = onSelectManualStyle,
@@ -437,6 +441,8 @@ private fun VisualizerSettingsTab(
     activeVisualizerStyle: VisualizerStyle,
     spectrum: SpectrumSnapshot,
     isPlaying: Boolean,
+    playbackPositionMs: Long,
+    playbackDurationMs: Long,
     isArabic: Boolean,
     onVisualizerModeChange: (VisualizerSelectionMode) -> Unit,
     onSelectManualStyle: (VisualizerStyle) -> Unit,
@@ -445,6 +451,8 @@ private fun VisualizerSettingsTab(
     val staticPreview = remember { buildVisualizerPreviewSnapshot(barCount = 24) }
     val hasLiveSpectrum = isPlaying && spectrum.bands.any { it > 0.01f }
     val previewSnapshot = if (hasLiveSpectrum) spectrum else staticPreview
+    val previewPosMs = if (playbackDurationMs > 0L) playbackPositionMs else 129_000L
+    val previewDurMs = if (playbackDurationMs > 0L) playbackDurationMs else 260_000L
     val isRandomAuto = settings.visualizerSelectionMode == VisualizerSelectionMode.RANDOM_AUTO
     val fullRenderConfig = remember(settings) { settings.renderConfig() }
     val thumbRenderConfig = remember {
@@ -580,6 +588,8 @@ private fun VisualizerSettingsTab(
                     enabled = settings.visualizerEnabled,
                     isPlaying = true,
                     config = fullRenderConfig,
+                    playbackPositionMs = previewPosMs,
+                    playbackDurationMs = previewDurMs,
                     accessibilityLabel = if (isArabic) draftStyle.labelAr else draftStyle.labelEn
                 )
                 Surface(
@@ -733,6 +743,8 @@ private fun VisualizerSettingsTab(
                                     enabled = true,
                                     isPlaying = true,
                                     config = thumbRenderConfig,
+                                    playbackPositionMs = previewPosMs,
+                                    playbackDurationMs = previewDurMs,
                                     accessibilityLabel = if (isArabic) style.labelAr else style.labelEn
                                 )
                                 if (isCurrentlyApplied) {

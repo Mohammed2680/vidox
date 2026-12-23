@@ -693,7 +693,7 @@ class AdvancedMusicPlayerRobolectricTest {
 
     @Test
     fun repositoryJson_persistsAllSixtyOneVisualizerStylesAndProEffects() {
-        assertEquals(61, VisualizerStyle.entries.size)
+        assertEquals(62, VisualizerStyle.entries.size)
         VisualizerCategory.entries.forEach { category ->
             assertTrue(
                 "Category $category must contain styles",
@@ -1077,5 +1077,38 @@ class AdvancedMusicPlayerRobolectricTest {
 
         composeRule.onNodeWithTag("music_mini_next").performClick()
         assertEquals(1, miniNextClicks)
+    }
+
+    @Test
+    fun radialTimerRing_rendersCenteredCounterAndPersists() {
+        val snapshot = SpectrumSnapshot(
+            bands = FloatArray(32) { i -> 0.25f + (i % 5) * 0.14f },
+            peaks = FloatArray(32) { 0.8f },
+            bassEnergy = 0.65f,
+            timestampMs = 42L
+        )
+        composeRule.setContent {
+            SafiTheme(themeMode = AppThemeMode.DARK, language = AppLanguage.ENGLISH) {
+                Box(modifier = Modifier.size(width = 240.dp, height = 220.dp)) {
+                    AudioSpectrumVisualizer(
+                        snapshot = snapshot,
+                        style = VisualizerStyle.RADIAL_TIMER_RING,
+                        palette = VisualizerPalette.VIDOX_NEON,
+                        enabled = true,
+                        isPlaying = true,
+                        playbackPositionMs = 129_000L, // 2:09
+                        playbackDurationMs = 260_000L
+                    )
+                }
+            }
+        }
+        composeRule.onNodeWithTag("audio_spectrum_visualizer_RADIAL_TIMER_RING").assertIsDisplayed()
+        composeRule.onNodeWithTag("radial_timer_counter").assertIsDisplayed().assertTextContains("2:09")
+
+        val encoded = MusicLibraryRepository.encodeSettings(
+            MusicAudioSettings(visualizerStyle = VisualizerStyle.RADIAL_TIMER_RING)
+        )
+        val decoded = MusicLibraryRepository.decodeSettings(encoded)
+        assertEquals(VisualizerStyle.RADIAL_TIMER_RING, decoded.visualizerStyle)
     }
 }

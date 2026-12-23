@@ -50,6 +50,8 @@ import androidx.compose.ui.unit.dp
 import com.example.data.music.MusicLibraryRepository
 import com.example.player.music.EqualizerPreset
 import com.example.player.music.MusicAudioSettings
+import com.example.player.music.MusicLibraryGroup
+import com.example.player.music.MusicLibrarySort
 import com.example.player.music.MusicPlayerUiState
 import com.example.player.music.MusicRepeatMode
 import com.example.player.music.MusicTrack
@@ -75,6 +77,9 @@ fun MusicPlayerScreen(
     initialTab: MusicScreenTab = MusicScreenTab.NOW_PLAYING,
     onBack: () -> Unit,
     onVisibilityChanged: (Boolean) -> Unit,
+    onRequestAudioPermission: () -> Unit = {},
+    onLibraryGroupChange: (MusicLibraryGroup) -> Unit = {},
+    onLibrarySortChange: (MusicLibrarySort) -> Unit = {},
     onAddFolderClick: () -> Unit,
     onPickFilesClick: () -> Unit,
     onRemoveFolder: (String) -> Unit,
@@ -218,7 +223,6 @@ fun MusicPlayerScreen(
                     MusicScreenTab.NOW_PLAYING -> NowPlayingContent(
                         state = state,
                         spectrum = spectrum,
-                        repository = repository,
                         onOpenLibrary = { activeTab = MusicScreenTab.LIBRARY },
                         onOpenQueue = { activeTab = MusicScreenTab.QUEUE },
                         onOpenSheet = { tab ->
@@ -243,6 +247,9 @@ fun MusicPlayerScreen(
                         repository = repository,
                         searchQuery = searchQuery,
                         onSearchQueryChange = { searchQuery = it },
+                        onRequestAudioPermission = onRequestAudioPermission,
+                        onGroupChange = onLibraryGroupChange,
+                        onSortChange = onLibrarySortChange,
                         onAddFolderClick = onAddFolderClick,
                         onPickFilesClick = onPickFilesClick,
                         onRemoveFolder = onRemoveFolder,
@@ -340,7 +347,6 @@ fun MusicPlayerScreen(
 private fun NowPlayingContent(
     state: MusicPlayerUiState,
     spectrum: SpectrumSnapshot,
-    repository: MusicLibraryRepository?,
     onOpenLibrary: () -> Unit,
     onOpenQueue: () -> Unit,
     onOpenSheet: (MusicControlTab) -> Unit,
@@ -359,58 +365,76 @@ private fun NowPlayingContent(
     val safePos = state.positionMs.coerceIn(0L, totalMs.coerceAtLeast(1L))
     val remainingMs = (totalMs - safePos).coerceAtLeast(0L)
 
+    val paletteStart = Color(state.settings.visualizerPalette.startColorHex)
+    val paletteEnd = Color(state.settings.visualizerPalette.endColorHex)
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 4.dp),
+            .padding(horizontal = 20.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Album Art Card with ambient glow
-        Box(
+        // Large Real-Time FFT Audio Spectrum Visualizer — COMPLETE replacement for the album art square.
+        // No album artwork is shown beside, behind, above, or below this hero element.
+        Surface(
+            shape = RoundedCornerShape(26.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLowest,
+            border = BorderStroke(
+                1.dp,
+                Brush.linearGradient(
+                    listOf(
+                        paletteStart.copy(alpha = 0.25f + spectrum.bassEnergy * 0.35f),
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.38f),
+                        paletteEnd.copy(alpha = 0.25f + spectrum.trebleEnergy * 0.35f)
+                    )
+                )
+            ),
             modifier = Modifier
-                .size(182.dp)
-                .background(
-                    Brush.radialGradient(
-                        listOf(
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.22f + spectrum.bassEnergy * 0.2f),
-                            Color.Transparent
-                        )
-                    ),
-                    CircleShape
-                ),
-            contentAlignment = Alignment.Center
+                .fillMaxWidth()
+                .height(236.dp)
+                .clickable(onClick = onCycleVisualizerStyle)
+                .testTag("music_visualizer_container")
         ) {
-            TrackAlbumArt(
-                uri = track?.uri,
-                repository = repository,
-                contentDescription = track?.title ?: (if (isArabic) "غلاف الألبوم" else "Album artwork"),
-                modifier = Modifier.size(160.dp),
-                cornerRadius = 24.dp,
-                iconSize = 58.dp
-            )
-            if (track != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                MaterialTheme.colorScheme.surfaceContainerLowest,
+                                MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.55f),
+                                Color.Black.copy(alpha = 0.30f)
+                            )
+                        )
+                    )
+                    .padding(horizontal = 14.dp, vertical = 14.dp)
+            ) {
+                AudioSpectrumVisualizer(
+                    snapshot = spectrum,
+                    style = state.settings.visualizerStyle,
+                    palette = state.settings.visualizerPalette,
+                    enabled = state.settings.visualizerEnabled,
+                    isPlaying = state.isPlaying,
+                    accessibilityLabel = if (isArabic) "مُحلّل الطيف الصوتي" else "Audio spectrum visualizer"
+                )
                 Surface(
                     shape = RoundedCornerShape(999.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.92f),
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(18.dp)
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
+                    modifier = Modifier.align(Alignment.TopEnd)
                 ) {
                     Text(
-                        text = track.formatLabel,
-                        fontFamily = JetBrainsMonoFontFamily,
+                        text = if (isArabic) state.settings.visualizerStyle.labelAr else state.settings.visualizerStyle.labelEn,
                         style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
                     )
                 }
             }
         }
 
-        // Title / Artist / Album
+        // Track Title / Artist ("فنان غير معروف" when missing) / Duration
         Column(
             modifier = Modifier.fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -427,56 +451,22 @@ private fun NowPlayingContent(
             )
             Text(
                 text = when {
-                    track == null -> if (isArabic) "افتح المكتبة أو شارك ملفاً صوتياً مع VIDOX" else "Open Library or share an audio file to VIDOX"
+                    track == null -> if (isArabic) "افتح المكتبة لعرض موسيقى الجهاز" else "Open Library to browse device music"
                     track.artist.isNotBlank() && track.album.isNotBlank() -> "${track.artist} • ${track.album}"
                     track.artist.isNotBlank() -> track.artist
-                    track.album.isNotBlank() -> track.album
-                    else -> if (isArabic) "ملف صوتي محلي" else "Local Device Audio"
+                    track.album.isNotBlank() -> "${if (isArabic) "فنان غير معروف" else "Unknown artist"} • ${track.album}"
+                    else -> if (isArabic) "فنان غير معروف" else "Unknown artist"
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center
+                textAlign = TextAlign.Center,
+                modifier = Modifier.testTag("music_now_playing_artist")
             )
         }
 
-        // Real-time FFT Audio Spectrum Visualizer Card (tap to cycle all 8 modes!)
-        Surface(
-            shape = RoundedCornerShape(VidoxTokens.RadiusCard),
-            color = MaterialTheme.colorScheme.surfaceContainerLowest,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(108.dp)
-                .clickable(onClick = onCycleVisualizerStyle)
-                .testTag("music_visualizer_container")
-        ) {
-            Box(modifier = Modifier.fillMaxSize().padding(10.dp)) {
-                AudioSpectrumVisualizer(
-                    snapshot = spectrum,
-                    style = state.settings.visualizerStyle,
-                    palette = state.settings.visualizerPalette,
-                    enabled = state.settings.visualizerEnabled,
-                    isPlaying = state.isPlaying,
-                    accessibilityLabel = if (isArabic) "مُحلّل الطيف الصوتي" else "Audio spectrum visualizer"
-                )
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.78f),
-                    modifier = Modifier.align(Alignment.TopEnd)
-                ) {
-                    Text(
-                        text = if (isArabic) state.settings.visualizerStyle.labelAr else state.settings.visualizerStyle.labelEn,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                    )
-                }
-            }
-        }
-
-        // Seekbar + Elapsed / Remaining
+        // Seekbar + Elapsed / Total Duration / Remaining
         Column(modifier = Modifier.fillMaxWidth()) {
             Slider(
                 value = if (totalMs > 0L) safePos.toFloat() else 0f,
@@ -499,6 +489,15 @@ private fun NowPlayingContent(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                if (totalMs > 0L) {
+                    Text(
+                        text = formatMusicTime(totalMs),
+                        fontFamily = JetBrainsMonoFontFamily,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+                        modifier = Modifier.testTag("music_total_duration")
+                    )
+                }
                 Text(
                     text = if (totalMs > 0L) "-${formatMusicTime(remainingMs)}" else "00:00",
                     fontFamily = JetBrainsMonoFontFamily,

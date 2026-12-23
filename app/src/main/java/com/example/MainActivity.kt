@@ -424,6 +424,12 @@ private fun SafiMainApp(
         }
     }
 
+    val musicAudioPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        musicController.onAudioPermissionResult(granted)
+    }
+
     var showStorageDialog by remember { mutableStateOf(false) }
     var showPinDialog by remember { mutableStateOf(false) }
     var isSettingNewPin by remember { mutableStateOf(false) }
@@ -458,10 +464,11 @@ private fun SafiMainApp(
     LaunchedEffect(Unit) {
         updateManager.checkForUpdate(launcher = updateFlowLauncher)
     }
-    DisposableEffect(lifecycleOwner) {
+    DisposableEffect(lifecycleOwner, musicController) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 updateManager.resumeUpdateIfNeeded(launcher = updateFlowLauncher)
+                musicController.syncAudioPermissionState()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -822,6 +829,7 @@ private fun SafiMainApp(
                                 }
                             },
                             onOpenMusicPlayer = {
+                                musicController.syncAudioPermissionState()
                                 musicController.refreshLibrary()
                                 navController.navigate(ROUTE_MUSIC_PLAYER) {
                                     launchSingleTop = true
@@ -839,6 +847,13 @@ private fun SafiMainApp(
                             initialTab = if (musicState.currentTrack != null) musicInitialTab else MusicScreenTab.LIBRARY,
                             onBack = { navController.popBackStack() },
                             onVisibilityChanged = musicController::setUiVisible,
+                            onRequestAudioPermission = {
+                                musicAudioPermissionLauncher.launch(
+                                    com.example.data.music.MusicLibraryRepository.requiredAudioReadPermission()
+                                )
+                            },
+                            onLibraryGroupChange = musicController::setLibraryGroup,
+                            onLibrarySortChange = musicController::setLibrarySort,
                             onAddFolderClick = {
                                 runCatching { musicFolderPicker.launch(null) }
                             },

@@ -2,8 +2,12 @@ package com.example.player.music
 
 import android.content.ComponentName
 import android.content.Context
+import android.database.ContentObserver
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
 import androidx.core.content.ContextCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -41,6 +45,9 @@ data class MusicPlayerUiState(
     val shuffleEnabled: Boolean = false,
     val repeatMode: MusicRepeatMode = MusicRepeatMode.OFF,
     val settings: MusicAudioSettings = MusicAudioSettings(),
+    val libraryGroup: MusicLibraryGroup = MusicLibraryGroup.SONGS,
+    val librarySort: MusicLibrarySort = MusicLibrarySort.DATE_DESC,
+    val hasAudioPermission: Boolean = false,
     val isScanningLibrary: Boolean = false,
     val errorMessageEn: String? = null,
     val errorMessageAr: String? = null
@@ -70,6 +77,9 @@ class MusicPlaybackController(
     private var mediaController: MediaController? = null
     private var pendingStartAction: ((MediaController) -> Unit)? = null
     private var progressJob: Job? = null
+    private var scanJob: Job? = null
+    private var mediaObserverJob: Job? = null
+    private var mediaStoreObserver: ContentObserver? = null
     private var isUiVisible = false
 
     private val playerListener = object : Player.Listener {
@@ -156,6 +166,76 @@ class MusicPlaybackController(
             }
         }
         scope.launch {
+            val granted = repository.hasAudioReadPermission()
+            _state.update { it.copy(hasAudioPermission = granted) }
+            if (granted) {
+                registerMediaStoreObserver()
+            }
+            refreshLibrary()
+        }
+    }
+
+    fun onAudioPermissionResult(granted: Boolean) {
+        val actual = granted || repository.hasAudioReadPermission()
+        _state.update { it.copy(hasAudioPermission = actual) }
+        if (actual) {
+            registerMediaStoreObserver()
+            refreshLibrary()
+        }
+    }
+
+    fun syncAudioPermissionState() {
+        val granted = repository.hasAudioReadPermission()
+        val previouslyGranted = _state.value.hasAudioPermission
+        if (granted != previouslyGranted) {
+            _state.update { it.copy(hasAudioPermission = granted) }
+            if (granted) {
+                registerMediaStoreObserver()
+                refreshLibrary()
+            } else {
+                unregisterMediaStoreObserver()
+            }
+        }
+    }
+
+    fun setLibraryGroup(group: MusicLibraryGroup) {
+        _state.update { it.copy(libraryGroup = group) }
+    }
+
+    fun setLibrarySort(sort: MusicLibrarySort) {
+        _state.update { it.copy(librarySort = sort) }
+    }
+
+    private fun registerMediaStoreObserver() {
+        if (mediaStoreObserver != null) return
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                scheduleDebouncedRefresh()
+            }
+        }
+        runCatching {
+            context.contentResolver.registerContentObserver(
+                MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
+                true,
+                observer
+            )
+            mediaStoreObserver = observer
+        }
+    }
+
+    private fun unregisterMediaStoreObserver() {
+        mediaObserverJob?.cancel()
+        mediaObserverJob = null
+        mediaStoreObserver?.let { obs ->
+            runCatching { context.contentResolver.unregisterContentObserver(obs) }
+        }
+        mediaStoreObserver = null
+    }
+
+    private fun scheduleDebouncedRefresh() {
+        mediaObserverJob?.cancel()
+        mediaObserverJob = scope.launch {
+            delay(1200L)
             refreshLibrary()
         }
     }
@@ -450,8 +530,10 @@ class MusicPlaybackController(
     }
 
     fun refreshLibrary() {
-        scope.launch {
-            _state.update { it.copy(isScanningLibrary = true) }
+        scanJob?.cancel()
+        scanJob = scope.launch {
+            val hasPerm = repository.hasAudioReadPermission()
+            _state.update { it.copy(isScanningLibrary = true, hasAudioPermission = hasPerm) }
             val tracks = repository.loadAllTracks()
             _state.update { it.copy(libraryTracks = tracks, isScanningLibrary = false) }
         }
@@ -500,6 +582,9 @@ class MusicPlaybackController(
 
     fun releaseController() {
         stopProgressPolling()
+        unregisterMediaStoreObserver()
+        scanJob?.cancel()
+        scanJob = null
         audioEngine.setSpectrumCaptureActive(false)
         mediaController?.removeListener(playerListener)
         controllerFuture?.let { MediaController.releaseFuture(it) }

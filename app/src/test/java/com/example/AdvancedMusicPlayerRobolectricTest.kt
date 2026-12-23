@@ -1,5 +1,6 @@
 package com.example
 
+import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -8,8 +9,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
@@ -22,6 +25,8 @@ import com.example.player.music.EqualizerPreset
 import com.example.player.music.ExternalAudioIntentResolver
 import com.example.player.music.MusicAudioSettings
 import com.example.player.music.MusicDspAudioProcessor
+import com.example.player.music.MusicLibraryGroup
+import com.example.player.music.MusicLibrarySort
 import com.example.player.music.MusicPlayerUiState
 import com.example.player.music.MusicPlaylist
 import com.example.player.music.MusicRepeatMode
@@ -158,7 +163,10 @@ class AdvancedMusicPlayerRobolectricTest {
 
         val pkgInfo = pm.getPackageInfo(context.packageName, PackageManager.GET_PERMISSIONS)
         val requested = pkgInfo.requestedPermissions?.toSet().orEmpty()
-        assertFalse(requested.contains("android.permission.READ_MEDIA_AUDIO"))
+        assertTrue(
+            "READ_MEDIA_AUDIO must be declared for automatic MediaStore music library discovery",
+            requested.contains(Manifest.permission.READ_MEDIA_AUDIO)
+        )
         assertFalse(requested.contains("android.permission.READ_MEDIA_VIDEO"))
         assertFalse(requested.contains("android.permission.READ_MEDIA_IMAGES"))
         assertFalse(requested.contains("android.permission.MANAGE_EXTERNAL_STORAGE"))
@@ -389,5 +397,173 @@ class AdvancedMusicPlayerRobolectricTest {
         VisualizerStyle.entries.forEach { style ->
             composeRule.onNodeWithTag("audio_spectrum_visualizer_${style.name}").assertExists()
         }
+    }
+
+    @Test
+    fun mediaStoreHelpers_cleanMetadataExtractFoldersAndResolveApi34Permission() {
+        assertEquals("", MusicLibraryRepository.cleanMetadataTag(null))
+        assertEquals("", MusicLibraryRepository.cleanMetadataTag(""))
+        assertEquals("", MusicLibraryRepository.cleanMetadataTag("<unknown>"))
+        assertEquals("", MusicLibraryRepository.cleanMetadataTag("UNKNOWN"))
+        assertEquals("Fairuz", MusicLibraryRepository.cleanMetadataTag("  Fairuz  "))
+
+        assertEquals("Rock", MusicLibraryRepository.extractFolderName("Music/Rock/song.mp3"))
+        assertEquals("Download", MusicLibraryRepository.extractFolderName("Download/"))
+        assertEquals("Audiobooks", MusicLibraryRepository.extractFolderName("primary:Music/Audiobooks/ch1.m4a"))
+        assertEquals("", MusicLibraryRepository.extractFolderName(""))
+
+        // Robolectric config is sdk = 34 (API 33+)
+        assertEquals(Manifest.permission.READ_MEDIA_AUDIO, MusicLibraryRepository.requiredAudioReadPermission())
+
+        // Verify VIDOX Spectrum default palette starts green -> teal/cyan -> violet/purple
+        val neon = VisualizerPalette.VIDOX_NEON
+        assertEquals(0xFF00E676, neon.startColorHex)
+        assertEquals(0xFF00E5FF, neon.midColorHex)
+        assertEquals(0xFF7C4DFF, neon.endColorHex)
+    }
+
+    @Test
+    fun nowPlaying_showsHeroVisualizerUnknownArtistFallbackAndTotalDurationWithoutFormatBadge() {
+        val sampleTrack = MusicTrack(
+            id = "t_unknown",
+            uri = "content://media/external/audio/media/42",
+            title = "Instrumental Track",
+            artist = "",
+            album = "",
+            durationMs = 195_000L,
+            sizeBytes = 4_200_000L,
+            mimeType = "audio/mpeg",
+            formatLabel = "MP3",
+            folderName = "Music"
+        )
+        val state = MusicPlayerUiState(
+            libraryTracks = listOf(sampleTrack),
+            queue = listOf(sampleTrack),
+            currentIndex = 0,
+            isPlaying = false,
+            positionMs = 30_000L,
+            durationMs = 195_000L
+        )
+        composeRule.setContent {
+            SafiTheme(themeMode = AppThemeMode.DARK, language = AppLanguage.ARABIC) {
+                MusicPlayerScreen(
+                    state = state,
+                    spectrum = SpectrumSnapshot(),
+                    repository = null,
+                    initialTab = MusicScreenTab.NOW_PLAYING,
+                    onBack = {},
+                    onVisibilityChanged = {},
+                    onAddFolderClick = {},
+                    onPickFilesClick = {},
+                    onRemoveFolder = {},
+                    onRefreshLibrary = {},
+                    onPlayTrack = { _, _ -> },
+                    onPlayQueueIndex = {},
+                    onAddToQueue = {},
+                    onRemoveQueueIndex = {},
+                    onMoveQueueItem = { _, _ -> },
+                    onTogglePlayPause = {},
+                    onSkipNext = {},
+                    onSkipPrevious = {},
+                    onSeekTo = {},
+                    onToggleShuffle = {},
+                    onCycleRepeat = {},
+                    onSettingsChange = {},
+                    onPresetSelected = {},
+                    onBandGainChange = { _, _ -> },
+                    onResetAudioControls = {},
+                    onCreatePlaylist = {},
+                    onRenamePlaylist = { _, _ -> },
+                    onDeletePlaylist = {},
+                    onAddTrackToPlaylist = { _, _ -> },
+                    onDismissError = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("music_visualizer_container").assertIsDisplayed()
+        composeRule.onNodeWithTag("music_now_playing_artist").assertTextContains("فنان غير معروف")
+        composeRule.onNodeWithTag("music_total_duration").performScrollTo().assertIsDisplayed()
+        // Old album art overlay format badge ("MP3") must NOT appear on Now Playing
+        composeRule.onNodeWithText("MP3").assertDoesNotExist()
+    }
+
+    @Test
+    fun libraryTab_displaysPermissionCardOrganizationGroupsAndSortControls() {
+        var permissionRequested = false
+        var selectedGroup: MusicLibraryGroup? = null
+        var selectedSort: MusicLibrarySort? = null
+
+        val track = MusicTrack(
+            id = "t_lib_1",
+            uri = "content://media/external/audio/media/99",
+            title = "Night Drive",
+            artist = "",
+            album = "Sessions",
+            durationMs = 200_000L,
+            sizeBytes = 5_242_880L,
+            mimeType = "audio/mpeg",
+            formatLabel = "MP3",
+            folderName = "Downloads"
+        )
+        val state = MusicPlayerUiState(
+            libraryTracks = listOf(track),
+            hasAudioPermission = false,
+            libraryGroup = MusicLibraryGroup.SONGS,
+            librarySort = MusicLibrarySort.DATE_DESC
+        )
+        composeRule.setContent {
+            SafiTheme(themeMode = AppThemeMode.DARK, language = AppLanguage.ENGLISH) {
+                MusicPlayerScreen(
+                    state = state,
+                    spectrum = SpectrumSnapshot(),
+                    repository = null,
+                    initialTab = MusicScreenTab.LIBRARY,
+                    onBack = {},
+                    onVisibilityChanged = {},
+                    onRequestAudioPermission = { permissionRequested = true },
+                    onLibraryGroupChange = { selectedGroup = it },
+                    onLibrarySortChange = { selectedSort = it },
+                    onAddFolderClick = {},
+                    onPickFilesClick = {},
+                    onRemoveFolder = {},
+                    onRefreshLibrary = {},
+                    onPlayTrack = { _, _ -> },
+                    onPlayQueueIndex = {},
+                    onAddToQueue = {},
+                    onRemoveQueueIndex = {},
+                    onMoveQueueItem = { _, _ -> },
+                    onTogglePlayPause = {},
+                    onSkipNext = {},
+                    onSkipPrevious = {},
+                    onSeekTo = {},
+                    onToggleShuffle = {},
+                    onCycleRepeat = {},
+                    onSettingsChange = {},
+                    onPresetSelected = {},
+                    onBandGainChange = { _, _ -> },
+                    onResetAudioControls = {},
+                    onCreatePlaylist = {},
+                    onRenamePlaylist = { _, _ -> },
+                    onDeletePlaylist = {},
+                    onAddTrackToPlaylist = { _, _ -> },
+                    onDismissError = {}
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("music_permission_card").assertIsDisplayed()
+        composeRule.onNodeWithTag("music_grant_permission_button").performClick()
+        assertTrue(permissionRequested)
+
+        MusicLibraryGroup.entries.forEach { group ->
+            composeRule.onNodeWithTag("music_group_${group.name}").assertExists()
+        }
+        composeRule.onNodeWithTag("music_group_ARTISTS").performClick()
+        assertEquals(MusicLibraryGroup.ARTISTS, selectedGroup)
+
+        composeRule.onNodeWithTag("music_library_sort_button").performClick()
+        composeRule.onNodeWithTag("music_sort_DURATION_DESC").performClick()
+        assertEquals(MusicLibrarySort.DURATION_DESC, selectedSort)
     }
 }

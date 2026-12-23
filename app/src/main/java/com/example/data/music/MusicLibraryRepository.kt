@@ -1,13 +1,19 @@
 package com.example.data.music
 
+import android.Manifest
+import android.content.ContentUris
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Build
 import android.provider.DocumentsContract
+import android.provider.MediaStore
 import android.util.LruCache
+import androidx.core.content.ContextCompat
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -51,7 +57,9 @@ private val Context.musicPlayerDataStore: DataStore<Preferences> by preferencesD
  * - User [MusicPlaylist] collections
  * - Shuffle & Repeat mode state
  *
- * Never copies audio files and never requires READ_MEDIA_AUDIO / READ_EXTERNAL_STORAGE (API 29+).
+ * Discovers local audio via MediaStore using minimal audio-only permissions
+ * (READ_MEDIA_AUDIO on API 33+, READ_EXTERNAL_STORAGE capped at API 32), with optional SAF folders/files.
+ * Never copies audio files and never requests READ_MEDIA_IMAGES / READ_MEDIA_VIDEO / MANAGE_EXTERNAL_STORAGE.
  */
 class MusicLibraryRepository(
     private val context: Context,
@@ -226,30 +234,22 @@ class MusicLibraryRepository(
         }
     }
 
+    fun hasAudioReadPermission(): Boolean = hasAudioReadPermission(context)
+
     suspend fun loadAllTracks(): List<MusicTrack> = withContext(Dispatchers.IO) {
         val prefs = context.musicPlayerDataStore.data.first()
         val folders = prefs[Keys.FOLDER_URIS].orEmpty()
         val singleUris = prefs[Keys.SINGLE_TRACK_URIS].orEmpty()
         val seenUris = mutableSetOf<String>()
+        val seenContentKeys = mutableSetOf<String>()
         val result = mutableListOf<MusicTrack>()
 
-        // 1. Scan persisted SAF folders recursively (depth-limited for responsiveness)
-        for (folderStr in folders) {
-            val treeUri = runCatching { Uri.parse(folderStr) }.getOrNull() ?: continue
-            val rootDocId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull()
-                ?: continue
-            scanSafDirectory(treeUri, rootDocId, depth = 0, maxDepth = 4, out = result, seenUris = seenUris)
+        // 1. Primary source: automatic Android MediaStore scan when audio read permission is granted
+        if (hasAudioReadPermission(context)) {
+            loadMediaStoreTracks(out = result, seenUris = seenUris, seenContentKeys = seenContentKeys)
         }
 
-        // 2. Load individually picked SAF tracks
-        for (uriStr in singleUris) {
-            if (!seenUris.add(uriStr)) continue
-            val uri = runCatching { Uri.parse(uriStr) }.getOrNull() ?: continue
-            val track = buildTrackFromUri(uri, MusicTrackSource.SAF_FILE)
-            if (track != null) result.add(track)
-        }
-
-        // 3. Merge completed audio downloads from VIDOX library
+        // 2. Merge completed audio downloads from VIDOX library
         if (downloadRecordDao != null) {
             val downloaded = runCatching {
                 downloadRecordDao.observeAll().first()
@@ -266,8 +266,9 @@ class MusicLibraryRepository(
                         id = "dl_${rec.id}",
                         uri = uriStr,
                         title = rec.title.ifBlank { "Audio" },
-                        artist = rec.author,
-                        album = rec.platform.arabicName,
+                        artist = cleanMetadataTag(rec.author),
+                        album = cleanMetadataTag(rec.platform.arabicName),
+                        folderName = rec.folderName.ifBlank { "VIDOX" },
                         durationMs = (rec.durationSeconds ?: 0) * 1000L,
                         mimeType = extMime,
                         formatLabel = formatLabel,
@@ -280,12 +281,136 @@ class MusicLibraryRepository(
             }
         }
 
+        // 3. Secondary source: optional SAF folders added manually
+        for (folderStr in folders) {
+            val treeUri = runCatching { Uri.parse(folderStr) }.getOrNull() ?: continue
+            val rootDocId = runCatching { DocumentsContract.getTreeDocumentId(treeUri) }.getOrNull()
+                ?: continue
+            scanSafDirectory(treeUri, rootDocId, folderName = "", depth = 0, maxDepth = 4, out = result, seenUris = seenUris)
+        }
+
+        // 4. Secondary source: optional individually picked SAF tracks
+        for (uriStr in singleUris) {
+            if (!seenUris.add(uriStr)) continue
+            val uri = runCatching { Uri.parse(uriStr) }.getOrNull() ?: continue
+            val track = buildTrackFromUri(uri, MusicTrackSource.SAF_FILE)
+            if (track != null) result.add(track)
+        }
+
         result.sortedByDescending { it.dateAddedMs }
+    }
+
+    internal fun loadMediaStoreTracks(
+        out: MutableList<MusicTrack>,
+        seenUris: MutableSet<String>,
+        seenContentKeys: MutableSet<String>
+    ) {
+        val collection: Uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
+        } else {
+            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        }
+
+        val projection = buildList {
+            add(MediaStore.Audio.Media._ID)
+            add(MediaStore.Audio.Media.TITLE)
+            add(MediaStore.Audio.Media.DISPLAY_NAME)
+            add(MediaStore.Audio.Media.ARTIST)
+            add(MediaStore.Audio.Media.ALBUM)
+            add(MediaStore.Audio.Media.DURATION)
+            add(MediaStore.Audio.Media.SIZE)
+            add(MediaStore.Audio.Media.MIME_TYPE)
+            add(MediaStore.Audio.Media.DATE_ADDED)
+            add(MediaStore.Audio.Media.IS_MUSIC)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                add(MediaStore.Audio.Media.RELATIVE_PATH)
+            } else {
+                @Suppress("DEPRECATION")
+                add(MediaStore.Audio.Media.DATA)
+            }
+        }.toTypedArray()
+
+        val sortOrder = "${MediaStore.Audio.Media.DATE_ADDED} DESC"
+
+        runCatching {
+            context.contentResolver.query(collection, projection, null, null, sortOrder)?.use { cursor ->
+                val idIdx = cursor.getColumnIndex(MediaStore.Audio.Media._ID)
+                val titleIdx = cursor.getColumnIndex(MediaStore.Audio.Media.TITLE)
+                val nameIdx = cursor.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME)
+                val artistIdx = cursor.getColumnIndex(MediaStore.Audio.Media.ARTIST)
+                val albumIdx = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM)
+                val durIdx = cursor.getColumnIndex(MediaStore.Audio.Media.DURATION)
+                val sizeIdx = cursor.getColumnIndex(MediaStore.Audio.Media.SIZE)
+                val mimeIdx = cursor.getColumnIndex(MediaStore.Audio.Media.MIME_TYPE)
+                val dateIdx = cursor.getColumnIndex(MediaStore.Audio.Media.DATE_ADDED)
+                val isMusicIdx = cursor.getColumnIndex(MediaStore.Audio.Media.IS_MUSIC)
+                val pathIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    cursor.getColumnIndex(MediaStore.Audio.Media.RELATIVE_PATH)
+                } else {
+                    @Suppress("DEPRECATION")
+                    cursor.getColumnIndex(MediaStore.Audio.Media.DATA)
+                }
+
+                while (cursor.moveToNext()) {
+                    if (idIdx < 0 || cursor.isNull(idIdx)) continue
+                    val id = cursor.getLong(idIdx)
+                    val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx) else 0L
+                    val durationMs = if (durIdx >= 0 && !cursor.isNull(durIdx)) cursor.getLong(durIdx) else 0L
+                    val isMusic = if (isMusicIdx >= 0 && !cursor.isNull(isMusicIdx)) cursor.getInt(isMusicIdx) != 0 else true
+                    val displayName = if (nameIdx >= 0 && !cursor.isNull(nameIdx)) cursor.getString(nameIdx) else ""
+                    val rawMime = if (mimeIdx >= 0 && !cursor.isNull(mimeIdx)) cursor.getString(mimeIdx) else null
+                    val rawPath = if (pathIdx >= 0 && !cursor.isNull(pathIdx)) cursor.getString(pathIdx) else ""
+
+                    // Skip zero-byte/deleted entries and tiny notification sounds unless explicitly marked as music.
+                    if (!isMusic && durationMs in 1L..3000L) continue
+                    if (size == 0L && durationMs == 0L && rawMime.isNullOrBlank()) continue
+                    if (!ExternalAudioIntentResolver.isAudioMimeOrExtension(rawMime, displayName.ifBlank { rawPath })) continue
+
+                    val contentUri = ContentUris.withAppendedId(collection, id)
+                    val uriStr = contentUri.toString()
+                    if (!seenUris.add(uriStr)) continue
+
+                    val rawTitle = if (titleIdx >= 0 && !cursor.isNull(titleIdx)) cursor.getString(titleIdx) else ""
+                    val rawArtist = if (artistIdx >= 0 && !cursor.isNull(artistIdx)) cursor.getString(artistIdx) else ""
+                    val rawAlbum = if (albumIdx >= 0 && !cursor.isNull(albumIdx)) cursor.getString(albumIdx) else ""
+                    val dateAddedSec = if (dateIdx >= 0 && !cursor.isNull(dateIdx)) cursor.getLong(dateIdx) else 0L
+
+                    val title = cleanMetadataTag(rawTitle)
+                        .ifBlank { ExternalAudioIntentResolver.cleanDisplayTitle(displayName) ?: "Audio" }
+                    val artist = cleanMetadataTag(rawArtist)
+                    val album = cleanMetadataTag(rawAlbum)
+                    val folder = extractFolderName(rawPath)
+                    val effectiveMime = ExternalAudioIntentResolver.normalizeAudioMime(rawMime, null, displayName.ifBlank { rawPath })
+                    val formatLabel = ExternalAudioIntentResolver.formatLabelFor(effectiveMime, displayName.ifBlank { rawPath })
+                    val contentKey = "${displayName.lowercase()}_$size"
+                    seenContentKeys.add(contentKey)
+
+                    out.add(
+                        MusicTrack(
+                            id = "ms_$id",
+                            uri = uriStr,
+                            title = title,
+                            artist = artist,
+                            album = album,
+                            folderName = folder,
+                            durationMs = durationMs.coerceAtLeast(0L),
+                            mimeType = effectiveMime,
+                            formatLabel = formatLabel,
+                            source = MusicTrackSource.MEDIA_STORE,
+                            sizeBytes = size.coerceAtLeast(0L),
+                            dateAddedMs = (dateAddedSec * 1000L).coerceAtLeast(0L),
+                            hasEmbeddedArt = true
+                        )
+                    )
+                }
+            }
+        }
     }
 
     private fun scanSafDirectory(
         treeUri: Uri,
         parentDocId: String,
+        folderName: String,
         depth: Int,
         maxDepth: Int,
         out: MutableList<MusicTrack>,
@@ -320,7 +445,15 @@ class MusicLibraryRepository(
                     val modified = if (modIdx >= 0 && !cursor.isNull(modIdx)) cursor.getLong(modIdx) else 0L
 
                     if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
-                        scanSafDirectory(treeUri, docId, depth + 1, maxDepth, out, seenUris)
+                        scanSafDirectory(
+                            treeUri = treeUri,
+                            parentDocId = docId,
+                            folderName = displayName.ifBlank { folderName },
+                            depth = depth + 1,
+                            maxDepth = maxDepth,
+                            out = out,
+                            seenUris = seenUris
+                        )
                     } else if (ExternalAudioIntentResolver.isAudioMimeOrExtension(mime, displayName)) {
                         val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
                         val uriStr = docUri.toString()
@@ -328,13 +461,17 @@ class MusicLibraryRepository(
                         val embedded = ExternalAudioIntentResolver.extractEmbeddedMetadata(context, docUri)
                         val effectiveMime = ExternalAudioIntentResolver.normalizeAudioMime(mime, null, displayName)
                         val cleanTitle = ExternalAudioIntentResolver.cleanDisplayTitle(displayName) ?: displayName.ifBlank { "Audio" }
+                        val resolvedFolder = folderName.ifBlank {
+                            extractFolderName(parentDocId)
+                        }
                         out.add(
                             MusicTrack(
                                 id = "saf_${uriStr.hashCode()}",
                                 uri = uriStr,
-                                title = embedded.title?.takeIf { it.isNotBlank() } ?: cleanTitle,
-                                artist = embedded.artist.orEmpty(),
-                                album = embedded.album.orEmpty(),
+                                title = cleanMetadataTag(embedded.title).ifBlank { cleanTitle },
+                                artist = cleanMetadataTag(embedded.artist),
+                                album = cleanMetadataTag(embedded.album),
+                                folderName = resolvedFolder,
                                 durationMs = embedded.durationMs.coerceAtLeast(0L),
                                 mimeType = effectiveMime,
                                 formatLabel = ExternalAudioIntentResolver.formatLabelFor(effectiveMime, displayName),
@@ -429,6 +566,38 @@ class MusicLibraryRepository(
     }
 
     companion object {
+        fun requiredAudioReadPermission(): String =
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                Manifest.permission.READ_MEDIA_AUDIO
+            } else {
+                Manifest.permission.READ_EXTERNAL_STORAGE
+            }
+
+        fun hasAudioReadPermission(context: Context): Boolean =
+            ContextCompat.checkSelfPermission(
+                context,
+                requiredAudioReadPermission()
+            ) == PackageManager.PERMISSION_GRANTED
+
+        fun cleanMetadataTag(raw: String?): String {
+            val trimmed = raw?.trim().orEmpty()
+            if (trimmed.isEmpty()) return ""
+            return if (trimmed.equals("<unknown>", ignoreCase = true) ||
+                trimmed.equals("unknown", ignoreCase = true)
+            ) "" else trimmed
+        }
+
+        fun extractFolderName(pathOrRelative: String?): String {
+            val clean = pathOrRelative?.trim()?.replace('\\', '/').orEmpty()
+            if (clean.isEmpty()) return ""
+            val normalized = if (clean.endsWith("/")) clean.dropLast(1) else {
+                val lastSlash = clean.lastIndexOf('/')
+                val lastDot = clean.lastIndexOf('.')
+                if (lastDot > lastSlash && lastSlash >= 0) clean.substring(0, lastSlash) else clean
+            }
+            return normalized.substringAfterLast('/').substringAfterLast(':').trim()
+        }
+
         fun encodeSettings(s: MusicAudioSettings): String {
             val obj = JSONObject()
             obj.put("eqEnabled", s.eqEnabled)

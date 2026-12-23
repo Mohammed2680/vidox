@@ -123,12 +123,20 @@ private fun DrawScope.drawClassicEqualizer(
     if (bands.isEmpty()) return
     val count = bands.size
     val gap = (size.width / count) * 0.24f
-    val barW = ((size.width - gap * (count - 1)) / count).coerceAtLeast(2f)
-    val mainHeight = size.height * 0.78f
+    val barW = ((size.width - gap * (count - 1)) / count).coerceAtLeast(2.5f)
+    val mainHeight = size.height * 0.76f
     val baselineY = mainHeight
-    val segmentCount = 12
+    val segmentCount = 14
     val segGap = 2.dp.toPx()
-    val segH = ((mainHeight - segGap * (segmentCount - 1)) / segmentCount).coerceAtLeast(2f)
+    val segH = ((mainHeight - segGap * (segmentCount - 1)) / segmentCount).coerceAtLeast(2.5f)
+
+    // Subtle reflective floor line
+    drawLine(
+        brush = Brush.horizontalGradient(listOf(start.copy(alpha = 0.25f), mid.copy(alpha = 0.45f), end.copy(alpha = 0.25f))),
+        start = Offset(0f, baselineY + 1.5.dp.toPx()),
+        end = Offset(size.width, baselineY + 1.5.dp.toPx()),
+        strokeWidth = 1.dp.toPx()
+    )
 
     for (i in 0 until count) {
         val x = i * (barW + gap)
@@ -138,12 +146,13 @@ private fun DrawScope.drawClassicEqualizer(
 
         for (s in 0 until litSegments) {
             val topY = baselineY - (s + 1) * segH - s * segGap
-            val segCol = if (s >= segmentCount - 2) accent else baseCol
+            val vertFrac = s.toFloat() / max(1, segmentCount - 1)
+            val segCol = lerp(baseCol, accent, vertFrac * 0.55f)
             drawRoundRect(
                 color = segCol.copy(alpha = 0.22f),
-                topLeft = Offset(x - 1f, topY - 1f),
-                size = Size(barW + 2f, segH + 2f),
-                cornerRadius = CornerRadius(3f, 3f)
+                topLeft = Offset(x - 1.5f, topY - 1.5f),
+                size = Size(barW + 3f, segH + 3f),
+                cornerRadius = CornerRadius(3.5f, 3.5f)
             )
             drawRoundRect(
                 color = segCol,
@@ -153,7 +162,6 @@ private fun DrawScope.drawClassicEqualizer(
             )
         }
 
-        // Peak hold cap
         val peakVal = if (hasEnergy && i < peaks.size) peaks[i].coerceIn(0f, 1f) else 0f
         if (peakVal > 0.08f) {
             val capY = baselineY - peakVal * mainHeight
@@ -165,16 +173,18 @@ private fun DrawScope.drawClassicEqualizer(
             )
         }
 
-        // Subtle reflection underneath
-        val refH = (level * (size.height - mainHeight) * 0.85f).coerceAtLeast(2f)
-        drawRect(
+        // Reflection underneath
+        val maxRefl = (size.height - baselineY - 4.dp.toPx()).coerceAtLeast(4f)
+        val refH = (level * maxRefl * 0.9f).coerceAtLeast(3f)
+        drawRoundRect(
             brush = Brush.verticalGradient(
-                colors = listOf(baseCol.copy(alpha = 0.26f), Color.Transparent),
+                colors = listOf(baseCol.copy(alpha = 0.30f), Color.Transparent),
                 startY = baselineY + 3.dp.toPx(),
                 endY = baselineY + 3.dp.toPx() + refH
             ),
             topLeft = Offset(x, baselineY + 3.dp.toPx()),
-            size = Size(barW, refH)
+            size = Size(barW, refH),
+            cornerRadius = CornerRadius(2.5f, 2.5f)
         )
     }
 }
@@ -190,30 +200,47 @@ private fun DrawScope.drawGradientSpectrum(
 ) {
     if (bands.isEmpty()) return
     val count = bands.size
-    val gap = (size.width / count) * 0.28f
-    val barW = ((size.width - gap * (count - 1)) / count).coerceAtLeast(2.5f)
-    val mainHeight = size.height * 0.78f
+    val gap = (size.width / count) * 0.25f
+    val barW = ((size.width - gap * (count - 1)) / count).coerceAtLeast(3f)
+    val mainHeight = size.height * 0.76f
     val baselineY = mainHeight
     val radius = CornerRadius(barW / 2f, barW / 2f)
 
+    // Luminous floor baseline separating bars from their reflection
+    drawLine(
+        brush = Brush.horizontalGradient(
+            listOf(start.copy(alpha = 0.28f), mid.copy(alpha = 0.55f), end.copy(alpha = 0.35f), accent.copy(alpha = 0.28f))
+        ),
+        start = Offset(0f, baselineY + 1.5.dp.toPx()),
+        end = Offset(size.width, baselineY + 1.5.dp.toPx()),
+        strokeWidth = 1.dp.toPx()
+    )
+
     for (i in 0 until count) {
         val x = i * (barW + gap)
-        val level = if (hasEnergy) bands[i].coerceIn(0.04f, 1f) else 0.06f
-        val barH = (level * mainHeight).coerceAtLeast(3.dp.toPx())
+        val frac = i.toFloat() / max(1, count - 1)
+        val level = if (hasEnergy) bands[i].coerceIn(0.04f, 1f) else 0.055f
+        val barH = (level * mainHeight).coerceAtLeast(4.dp.toPx())
         val topY = baselineY - barH
-        val horizontalCol = bandColor(i.toFloat() / max(1, count - 1), start, mid, end)
+        val baseCol = bandColor(frac, start, mid, end)
+        val upperCol = lerp(baseCol, accent, (0.28f + level * 0.38f).coerceIn(0f, 0.75f))
 
-        // Subtle outer glow
+        // Ambient soft glow behind active bar
         drawRoundRect(
-            color = horizontalCol.copy(alpha = 0.22f * level + 0.06f),
-            topLeft = Offset(x - 2.dp.toPx(), (topY - 2.dp.toPx()).coerceAtLeast(0f)),
-            size = Size(barW + 4.dp.toPx(), (barH + 4.dp.toPx()).coerceAtMost(mainHeight)),
+            brush = Brush.verticalGradient(
+                colors = listOf(upperCol.copy(alpha = 0.24f * level + 0.06f), baseCol.copy(alpha = 0.08f)),
+                startY = (topY - 3.dp.toPx()).coerceAtLeast(0f),
+                endY = baselineY
+            ),
+            topLeft = Offset(x - 2.5.dp.toPx(), (topY - 3.dp.toPx()).coerceAtLeast(0f)),
+            size = Size(barW + 5.dp.toPx(), (barH + 3.dp.toPx()).coerceAtMost(mainHeight)),
             cornerRadius = radius
         )
 
+        // Primary luminous multi-color bar
         drawRoundRect(
             brush = Brush.verticalGradient(
-                colors = listOf(accent, horizontalCol, horizontalCol.copy(alpha = 0.65f)),
+                colors = listOf(upperCol, baseCol, baseCol.copy(alpha = 0.72f)),
                 startY = topY,
                 endY = baselineY
             ),
@@ -222,21 +249,24 @@ private fun DrawScope.drawGradientSpectrum(
             cornerRadius = radius
         )
 
+        // Peak indicator cap
         val peakVal = if (hasEnergy && i < peaks.size) peaks[i] else 0f
-        if (peakVal > 0.12f) {
-            val peakY = (baselineY - peakVal * mainHeight - 3.dp.toPx()).coerceAtLeast(0f)
-            drawCircle(
-                color = accent.copy(alpha = 0.9f),
-                radius = (barW * 0.35f).coerceIn(1.8f, 4.5f),
-                center = Offset(x + barW / 2f, peakY)
+        if (peakVal > 0.10f) {
+            val peakY = (baselineY - peakVal * mainHeight - 3.5.dp.toPx()).coerceAtLeast(2.dp.toPx())
+            drawRoundRect(
+                color = upperCol.copy(alpha = 0.95f),
+                topLeft = Offset(x, peakY),
+                size = Size(barW, 2.5.dp.toPx()),
+                cornerRadius = CornerRadius(2f, 2f)
             )
         }
 
-        // Mirror reflection
-        val reflH = (barH * 0.28f).coerceAtMost(size.height - baselineY - 3.dp.toPx()).coerceAtLeast(2f)
+        // Clean soft reflection beneath the floor line
+        val maxRefl = (size.height - baselineY - 4.dp.toPx()).coerceAtLeast(4f)
+        val reflH = (barH * 0.34f).coerceAtMost(maxRefl).coerceAtLeast(3f)
         drawRoundRect(
             brush = Brush.verticalGradient(
-                colors = listOf(horizontalCol.copy(alpha = 0.28f), Color.Transparent),
+                colors = listOf(baseCol.copy(alpha = 0.34f), baseCol.copy(alpha = 0.08f), Color.Transparent),
                 startY = baselineY + 3.dp.toPx(),
                 endY = baselineY + 3.dp.toPx() + reflH
             ),

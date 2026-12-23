@@ -20,10 +20,26 @@ const val MIN_SPECTRUM_BAR_COUNT = 16
 const val MAX_SPECTRUM_BAR_COUNT = 64
 
 enum class MusicTrackSource {
+    MEDIA_STORE,
     DEVICE_INTENT,
     SAF_FOLDER,
     SAF_FILE,
     DOWNLOADED
+}
+
+enum class MusicLibraryGroup {
+    SONGS,
+    ARTISTS,
+    ALBUMS,
+    FOLDERS
+}
+
+enum class MusicLibrarySort {
+    DATE_DESC,
+    TITLE_ASC,
+    ARTIST_ASC,
+    DURATION_DESC,
+    SIZE_DESC
 }
 
 @Immutable
@@ -33,10 +49,11 @@ data class MusicTrack(
     val title: String,
     val artist: String = "",
     val album: String = "",
+    val folderName: String = "",
     val durationMs: Long = 0L,
     val mimeType: String? = null,
     val formatLabel: String = "AUDIO",
-    val source: MusicTrackSource = MusicTrackSource.SAF_FILE,
+    val source: MusicTrackSource = MusicTrackSource.MEDIA_STORE,
     val sizeBytes: Long = 0L,
     val dateAddedMs: Long = 0L,
     val hasEmbeddedArt: Boolean = false
@@ -143,12 +160,12 @@ enum class VisualizerPalette(
     val accentHex: Long
 ) {
     VIDOX_NEON(
-        labelEn = "Vidox Neon",
-        labelAr = "نيون فيدوكس",
-        startColorHex = 0xFF00E5FF,
-        midColorHex = 0xFF536DFE,
-        endColorHex = 0xFFE040FB,
-        accentHex = 0xFF64FFDA
+        labelEn = "Vidox Spectrum",
+        labelAr = "طيف فيدوكس",
+        startColorHex = 0xFF00E676, // Green
+        midColorHex = 0xFF00E5FF,   // Teal / Cyan
+        endColorHex = 0xFF7C4DFF,   // Blue-Violet
+        accentHex = 0xFFE040FB      // Purple highlight
     ),
     OCEAN(
         labelEn = "Ocean",

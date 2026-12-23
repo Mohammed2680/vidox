@@ -54,12 +54,19 @@ import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.VidoxIcons
 import com.example.ui.theme.VidoxTokens
 
+import com.example.player.music.MusicLibraryGroup
+import com.example.player.music.MusicLibrarySort
+import com.example.ui.components.formatFileSize
+
 @Composable
 internal fun MusicLibraryTabContent(
     state: MusicPlayerUiState,
     repository: MusicLibraryRepository?,
     searchQuery: String,
     onSearchQueryChange: (String) -> Unit,
+    onRequestAudioPermission: () -> Unit,
+    onGroupChange: (MusicLibraryGroup) -> Unit,
+    onSortChange: (MusicLibrarySort) -> Unit,
     onAddFolderClick: () -> Unit,
     onPickFilesClick: () -> Unit,
     onRemoveFolder: (String) -> Unit,
@@ -69,15 +76,53 @@ internal fun MusicLibraryTabContent(
     onRequestAddToPlaylist: (MusicTrack) -> Unit
 ) {
     val isArabic = LocalAppStrings.current.isArabic
-    val filtered = remember(state.libraryTracks, searchQuery) {
+    val unknownArtist = if (isArabic) "فنان غير معروف" else "Unknown artist"
+    val unknownAlbum = if (isArabic) "ألبوم غير معروف" else "Unknown album"
+    val rootFolderLabel = if (isArabic) "ملفات الجهاز" else "Device Audio"
+
+    var sortMenuExpanded by remember { mutableStateOf(false) }
+    var selectedGroupKey by remember(state.libraryGroup) { mutableStateOf<String?>(null) }
+
+    val filteredSorted = remember(state.libraryTracks, searchQuery, state.librarySort) {
         val q = searchQuery.trim()
-        if (q.isEmpty()) state.libraryTracks
+        val matched = if (q.isEmpty()) state.libraryTracks
         else state.libraryTracks.filter {
             it.title.contains(q, true) ||
                 it.artist.contains(q, true) ||
                 it.album.contains(q, true) ||
+                it.folderName.contains(q, true) ||
                 it.formatLabel.contains(q, true)
         }
+        when (state.librarySort) {
+            MusicLibrarySort.DATE_DESC -> matched.sortedByDescending { it.dateAddedMs }
+            MusicLibrarySort.TITLE_ASC -> matched.sortedBy { it.title.lowercase() }
+            MusicLibrarySort.ARTIST_ASC -> matched.sortedBy { it.artist.ifBlank { "\uFFFF" }.lowercase() }
+            MusicLibrarySort.DURATION_DESC -> matched.sortedByDescending { it.durationMs }
+            MusicLibrarySort.SIZE_DESC -> matched.sortedByDescending { it.sizeBytes }
+        }
+    }
+
+    val groupedBuckets = remember(filteredSorted, state.libraryGroup, unknownArtist, unknownAlbum, rootFolderLabel) {
+        when (state.libraryGroup) {
+            MusicLibraryGroup.SONGS -> emptyList()
+            MusicLibraryGroup.ARTISTS -> filteredSorted
+                .groupBy { it.artist.ifBlank { unknownArtist } }
+                .entries.sortedBy { it.key.lowercase() }
+                .map { it.key to it.value }
+            MusicLibraryGroup.ALBUMS -> filteredSorted
+                .groupBy { it.album.ifBlank { unknownAlbum } }
+                .entries.sortedBy { it.key.lowercase() }
+                .map { it.key to it.value }
+            MusicLibraryGroup.FOLDERS -> filteredSorted
+                .groupBy { it.folderName.ifBlank { rootFolderLabel } }
+                .entries.sortedBy { it.key.lowercase() }
+                .map { it.key to it.value }
+        }
+    }
+
+    val activeBucketTracks = remember(groupedBuckets, selectedGroupKey) {
+        if (selectedGroupKey == null) null
+        else groupedBuckets.firstOrNull { it.first == selectedGroupKey }?.second
     }
 
     LazyColumn(
@@ -85,41 +130,67 @@ internal fun MusicLibraryTabContent(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // SAF Zero-Permission Actions Row
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Button(
-                    onClick = onAddFolderClick,
+        // Automatic MediaStore Audio Permission Card (only shown until granted)
+        if (!state.hasAudioPermission) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(VidoxTokens.RadiusCard),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
                     modifier = Modifier
-                        .weight(1f)
-                        .testTag("music_add_folder_button")
+                        .fillMaxWidth()
+                        .testTag("music_permission_card")
                 ) {
-                    Icon(VidoxIcons.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.size(6.dp))
-                    Text(if (isArabic) "إضافة مجلد" else "Add Folder", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                OutlinedButton(
-                    onClick = onPickFilesClick,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("music_pick_files_button")
-                ) {
-                    Icon(VidoxIcons.Audio, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.size(6.dp))
-                    Text(if (isArabic) "اختيار ملفات" else "Pick Audio", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = VidoxIcons.LibraryMusic,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(28.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (isArabic) "اكتشاف موسيقى الجهاز تلقائياً" else "Auto-discover Device Music",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = if (isArabic) {
+                                        "اسمح بالوصول إلى الملفات الصوتية فقط لعرض أغانيك تلقائياً حسب الفنان والألبوم والمجلد."
+                                    } else {
+                                        "Allow audio-only access to automatically list your songs by artist, album, and folder."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Button(
+                            onClick = onRequestAudioPermission,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("music_grant_permission_button")
+                        ) {
+                            Text(if (isArabic) "السماح بعرض الموسيقى تلقائياً" else "Allow Audio Access")
+                        }
+                    }
                 }
             }
         }
 
-        // Search + Refresh
+        // Search + Sort + Manual Refresh Row
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 OutlinedTextField(
                     value = searchQuery,
@@ -132,6 +203,45 @@ internal fun MusicLibraryTabContent(
                         .weight(1f)
                         .testTag("music_library_search_input")
                 )
+                Box {
+                    IconButton(
+                        onClick = { sortMenuExpanded = true },
+                        modifier = Modifier.testTag("music_library_sort_button")
+                    ) {
+                        Icon(
+                            imageVector = VidoxIcons.Sort,
+                            contentDescription = if (isArabic) "ترتيب" else "Sort"
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = sortMenuExpanded,
+                        onDismissRequest = { sortMenuExpanded = false }
+                    ) {
+                        val options = listOf(
+                            MusicLibrarySort.DATE_DESC to (if (isArabic) "الأحدث" else "Newest"),
+                            MusicLibrarySort.TITLE_ASC to (if (isArabic) "الاسم" else "Title"),
+                            MusicLibrarySort.ARTIST_ASC to (if (isArabic) "الفنان" else "Artist"),
+                            MusicLibrarySort.DURATION_DESC to (if (isArabic) "المدة" else "Duration"),
+                            MusicLibrarySort.SIZE_DESC to (if (isArabic) "الحجم" else "Size")
+                        )
+                        options.forEach { (sort, label) ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = label,
+                                        fontWeight = if (state.librarySort == sort) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (state.librarySort == sort) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                    )
+                                },
+                                onClick = {
+                                    onSortChange(sort)
+                                    sortMenuExpanded = false
+                                },
+                                modifier = Modifier.testTag("music_sort_${sort.name}")
+                            )
+                        }
+                    }
+                }
                 IconButton(
                     onClick = onRefresh,
                     modifier = Modifier.testTag("music_library_refresh_button")
@@ -140,6 +250,62 @@ internal fun MusicLibraryTabContent(
                         imageVector = VidoxIcons.Refresh,
                         contentDescription = if (isArabic) "تحديث المكتبة" else "Refresh library"
                     )
+                }
+            }
+        }
+
+        // Organization Chips: Songs / Artists / Albums / Folders
+        item {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val groups = listOf(
+                    MusicLibraryGroup.SONGS to (if (isArabic) "الأغاني" else "Songs"),
+                    MusicLibraryGroup.ARTISTS to (if (isArabic) "الفنانين" else "Artists"),
+                    MusicLibraryGroup.ALBUMS to (if (isArabic) "الألبومات" else "Albums"),
+                    MusicLibraryGroup.FOLDERS to (if (isArabic) "المجلدات" else "Folders")
+                )
+                items(groups) { (group, label) ->
+                    FilterChip(
+                        selected = state.libraryGroup == group,
+                        onClick = {
+                            selectedGroupKey = null
+                            onGroupChange(group)
+                        },
+                        label = { Text(label) },
+                        modifier = Modifier.testTag("music_group_${group.name}")
+                    )
+                }
+            }
+        }
+
+        // Secondary optional SAF folder / file controls (kept unobtrusive)
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (isArabic) "${filteredSorted.size} مقطع" else "${filteredSorted.size} tracks",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    TextButton(
+                        onClick = onAddFolderClick,
+                        modifier = Modifier.testTag("music_add_folder_button")
+                    ) {
+                        Icon(VidoxIcons.CreateNewFolder, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.size(4.dp))
+                        Text(if (isArabic) "مجلد إضافي" else "Add Folder", style = MaterialTheme.typography.labelSmall)
+                    }
+                    TextButton(
+                        onClick = onPickFilesClick,
+                        modifier = Modifier.testTag("music_pick_files_button")
+                    ) {
+                        Icon(VidoxIcons.Audio, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.size(4.dp))
+                        Text(if (isArabic) "فتح ملف" else "Open File", style = MaterialTheme.typography.labelSmall)
+                    }
                 }
             }
         }
@@ -169,7 +335,7 @@ internal fun MusicLibraryTabContent(
             }
         }
 
-        if (filtered.isEmpty()) {
+        if (filteredSorted.isEmpty()) {
             item {
                 Surface(
                     shape = RoundedCornerShape(VidoxTokens.RadiusCard),
@@ -189,15 +355,17 @@ internal fun MusicLibraryTabContent(
                             modifier = Modifier.size(44.dp)
                         )
                         Text(
-                            text = if (isArabic) "مكتبة الموسيقى فارغة" else "No audio tracks yet",
+                            text = if (isArabic) "لم يتم العثور على ملفات صوتية" else "No audio tracks found",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = if (isArabic) {
-                                "أضف مجلد الموسيقى أو اختر ملفات MP3 / FLAC / WAV / OGG / OPUS / M4A / AAC / WMA مباشرة دون نسخها ودون صلاحيات تخزين واسعة."
+                            text = if (state.hasAudioPermission) {
+                                if (isArabic) "أضف ملفات موسيقى إلى جهازك ثم اضغط زر التحديث، أو اختر مجلداً إضافياً."
+                                else "Add audio files to your device and tap Refresh, or add an extra folder."
                             } else {
-                                "Add a music folder or pick MP3, FLAC, WAV, OGG, OPUS, M4A, AAC, or WMA files directly via Android SAF — zero copying and no broad storage permissions."
+                                if (isArabic) "امنح صلاحية الصوتيات بالأعلى لعرض جميع ملفات الموسيقى تلقائياً."
+                                else "Grant audio permission above to list all device music automatically."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -205,15 +373,92 @@ internal fun MusicLibraryTabContent(
                     }
                 }
             }
+        } else if (state.libraryGroup != MusicLibraryGroup.SONGS && activeBucketTracks == null) {
+            items(groupedBuckets, key = { it.first }) { (groupName, tracks) ->
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { selectedGroupKey = groupName }
+                        .testTag("music_group_card_${groupName.hashCode()}")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        val groupIcon = when (state.libraryGroup) {
+                            MusicLibraryGroup.ARTISTS -> VidoxIcons.Headphones
+                            MusicLibraryGroup.ALBUMS -> VidoxIcons.Album
+                            MusicLibraryGroup.FOLDERS -> VidoxIcons.Folder
+                            MusicLibraryGroup.SONGS -> VidoxIcons.MusicNote
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(42.dp)
+                                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f), RoundedCornerShape(10.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(groupIcon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = groupName,
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (isArabic) "${tracks.size} مقطع" else "${tracks.size} tracks",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(onClick = { tracks.firstOrNull()?.let { onPlayTrack(it, tracks) } }) {
+                            Icon(VidoxIcons.Play, contentDescription = if (isArabic) "تشغيل الكل" else "Play all")
+                        }
+                    }
+                }
+            }
         } else {
-            items(filtered, key = { it.id }) { track ->
+            val shownTracks = activeBucketTracks ?: filteredSorted
+            if (activeBucketTracks != null && selectedGroupKey != null) {
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        IconButton(onClick = { selectedGroupKey = null }) {
+                            Icon(VidoxIcons.Back, contentDescription = if (isArabic) "رجوع للمجموعات" else "Back to groups")
+                        }
+                        Text(
+                            text = selectedGroupKey.orEmpty(),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        TextButton(onClick = { shownTracks.firstOrNull()?.let { onPlayTrack(it, shownTracks) } }) {
+                            Text(if (isArabic) "تشغيل الكل" else "Play all")
+                        }
+                    }
+                }
+            }
+            items(shownTracks, key = { it.id }) { track ->
                 val isCurrent = state.currentTrack?.id == track.id
                 MusicTrackRowCard(
                     track = track,
                     isCurrent = isCurrent,
                     isPlaying = isCurrent && state.isPlaying,
                     repository = repository,
-                    onClick = { onPlayTrack(track, filtered) },
+                    onClick = { onPlayTrack(track, shownTracks) },
                     onAddToQueue = { onAddToQueue(track) },
                     onAddToPlaylist = { onRequestAddToPlaylist(track) }
                 )
@@ -290,12 +535,15 @@ internal fun MusicTrackRowCard(
                     }
                     Text(
                         text = buildString {
-                            if (track.artist.isNotBlank()) append(track.artist)
+                            append(track.artist.ifBlank { if (isArabic) "فنان غير معروف" else "Unknown artist" })
                             if (track.album.isNotBlank()) {
-                                if (isNotEmpty()) append(" • ")
+                                append(" • ")
                                 append(track.album)
                             }
-                            if (isEmpty()) append(if (isArabic) "ملف محلي" else "Local audio")
+                            if (track.sizeBytes > 0L) {
+                                append(" • ")
+                                append(formatFileSize(track.sizeBytes))
+                            }
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,

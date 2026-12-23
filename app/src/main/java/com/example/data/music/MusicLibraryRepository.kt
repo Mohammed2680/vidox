@@ -652,8 +652,8 @@ class MusicLibraryRepository(
                     limiterEnabled = obj.optBoolean("limiterEnabled", true),
                     visualizerEnabled = obj.optBoolean("visualizerEnabled", true),
                     visualizerStyle = runCatching {
-                        VisualizerStyle.valueOf(obj.optString("visualizerStyle", VisualizerStyle.GRADIENT_SPECTRUM.name))
-                    }.getOrDefault(VisualizerStyle.GRADIENT_SPECTRUM),
+                        VisualizerStyle.valueOf(obj.optString("visualizerStyle", VisualizerStyle.CLASSIC_EQUALIZER.name))
+                    }.getOrDefault(VisualizerStyle.CLASSIC_EQUALIZER),
                     visualizerSelectionMode = runCatching {
                         com.example.player.music.VisualizerSelectionMode.valueOf(
                             obj.optString(

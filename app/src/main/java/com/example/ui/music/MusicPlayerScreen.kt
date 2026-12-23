@@ -32,6 +32,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -39,6 +40,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -644,84 +647,90 @@ private fun NowPlayingContent(
         }
 
         // Primary Transport Controls
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(
-                onClick = onToggleShuffle,
-                modifier = Modifier.testTag("music_shuffle_button")
-            ) {
-                Icon(
-                    imageVector = VidoxIcons.Shuffle,
-                    contentDescription = if (isArabic) "تشغيل عشوائي" else "Shuffle",
-                    tint = if (state.shuffleEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            IconButton(
-                onClick = onSkipPrevious,
-                enabled = state.queue.isNotEmpty(),
-                modifier = Modifier.size(52.dp).testTag("music_previous_button")
-            ) {
-                Icon(
-                    imageVector = VidoxIcons.SkipPrevious,
-                    contentDescription = if (isArabic) "السابق" else "Previous",
-                    modifier = Modifier.size(34.dp)
-                )
-            }
-            FilledIconButton(
-                onClick = { if (track == null) onOpenLibrary() else onTogglePlayPause() },
-                shape = CircleShape,
-                colors = IconButtonDefaults.filledIconButtonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary
-                ),
+        // Locked to LTR with explicit non-mirrored glyphs so physical order matches:
+        // Left "|<" (<) = Next (onSkipNext), Center = Play/Pause, Right ">|" (>) = Previous (onSkipPrevious).
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            Row(
                 modifier = Modifier
-                    .size(68.dp)
-                    .clip(CircleShape)
-                    .testTag("music_play_pause_button")
+                    .fillMaxWidth()
+                    .testTag("music_transport_row"),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = if (state.isPlaying) VidoxIcons.Pause else VidoxIcons.Play,
-                    contentDescription = if (state.isPlaying) {
-                        if (isArabic) "إيقاف مؤقت" else "Pause"
+                IconButton(
+                    onClick = onCycleRepeat,
+                    modifier = Modifier.testTag("music_repeat_button")
+                ) {
+                    val icon = if (state.repeatMode == MusicRepeatMode.ONE) VidoxIcons.RepeatOne else VidoxIcons.Repeat
+                    val tint = if (state.repeatMode != MusicRepeatMode.OFF) {
+                        MaterialTheme.colorScheme.primary
                     } else {
-                        if (isArabic) "تشغيل" else "Play"
-                    },
-                    modifier = Modifier.size(36.dp)
-                )
-            }
-            IconButton(
-                onClick = onSkipNext,
-                enabled = state.queue.isNotEmpty(),
-                modifier = Modifier.size(52.dp).testTag("music_next_button")
-            ) {
-                Icon(
-                    imageVector = VidoxIcons.SkipNext,
-                    contentDescription = if (isArabic) "التالي" else "Next",
-                    modifier = Modifier.size(34.dp)
-                )
-            }
-            IconButton(
-                onClick = onCycleRepeat,
-                modifier = Modifier.testTag("music_repeat_button")
-            ) {
-                val icon = if (state.repeatMode == MusicRepeatMode.ONE) VidoxIcons.RepeatOne else VidoxIcons.Repeat
-                val tint = if (state.repeatMode != MusicRepeatMode.OFF) {
-                    MaterialTheme.colorScheme.primary
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = when (state.repeatMode) {
+                            MusicRepeatMode.OFF -> if (isArabic) "بدون تكرار" else "Repeat off"
+                            MusicRepeatMode.ALL -> if (isArabic) "تكرار الكل" else "Repeat all"
+                            MusicRepeatMode.ONE -> if (isArabic) "تكرار المقطع" else "Repeat one"
+                        },
+                        tint = tint
+                    )
                 }
-                Icon(
-                    imageVector = icon,
-                    contentDescription = when (state.repeatMode) {
-                        MusicRepeatMode.OFF -> if (isArabic) "بدون تكرار" else "Repeat off"
-                        MusicRepeatMode.ALL -> if (isArabic) "تكرار الكل" else "Repeat all"
-                        MusicRepeatMode.ONE -> if (isArabic) "تكرار المقطع" else "Repeat one"
-                    },
-                    tint = tint
-                )
+                IconButton(
+                    onClick = onSkipNext,
+                    enabled = state.queue.isNotEmpty(),
+                    modifier = Modifier.size(52.dp).testTag("music_next_button")
+                ) {
+                    Icon(
+                        imageVector = VidoxIcons.SkipPrevious, // "|<" (<) visual glyph -> Next
+                        contentDescription = if (isArabic) "التالي" else "Next",
+                        modifier = Modifier.size(34.dp)
+                    )
+                }
+                FilledIconButton(
+                    onClick = { if (track == null) onOpenLibrary() else onTogglePlayPause() },
+                    shape = CircleShape,
+                    colors = IconButtonDefaults.filledIconButtonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    ),
+                    modifier = Modifier
+                        .size(68.dp)
+                        .clip(CircleShape)
+                        .testTag("music_play_pause_button")
+                ) {
+                    Icon(
+                        imageVector = if (state.isPlaying) VidoxIcons.Pause else VidoxIcons.Play,
+                        contentDescription = if (state.isPlaying) {
+                            if (isArabic) "إيقاف مؤقت" else "Pause"
+                        } else {
+                            if (isArabic) "تشغيل" else "Play"
+                        },
+                        modifier = Modifier.size(36.dp)
+                    )
+                }
+                IconButton(
+                    onClick = onSkipPrevious,
+                    enabled = state.queue.isNotEmpty(),
+                    modifier = Modifier.size(52.dp).testTag("music_previous_button")
+                ) {
+                    Icon(
+                        imageVector = VidoxIcons.SkipNext, // ">|" (>) visual glyph -> Previous
+                        contentDescription = if (isArabic) "السابق" else "Previous",
+                        modifier = Modifier.size(34.dp)
+                    )
+                }
+                IconButton(
+                    onClick = onToggleShuffle,
+                    modifier = Modifier.testTag("music_shuffle_button")
+                ) {
+                    Icon(
+                        imageVector = VidoxIcons.Shuffle,
+                        contentDescription = if (isArabic) "تشغيل عشوائي" else "Shuffle",
+                        tint = if (state.shuffleEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
 

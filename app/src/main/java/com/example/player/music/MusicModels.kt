@@ -431,7 +431,7 @@ fun pickNextRandomVisualizerStyle(
     available: List<VisualizerStyle> = VisualizerStyle.entries,
     random: kotlin.random.Random = kotlin.random.Random.Default
 ): VisualizerStyle {
-    if (available.isEmpty()) return VisualizerStyle.GRADIENT_SPECTRUM
+    if (available.isEmpty()) return VisualizerStyle.CLASSIC_EQUALIZER
     if (available.size == 1) return available.first()
     val candidates = if (previous != null) available.filter { it != previous } else available
     val pool = if (candidates.isNotEmpty()) candidates else available
@@ -543,7 +543,7 @@ data class MusicAudioSettings(
     val pitch: Float = 1f,
     val limiterEnabled: Boolean = true,
     val visualizerEnabled: Boolean = true,
-    val visualizerStyle: VisualizerStyle = VisualizerStyle.GRADIENT_SPECTRUM,
+    val visualizerStyle: VisualizerStyle = VisualizerStyle.CLASSIC_EQUALIZER,
     val visualizerSelectionMode: VisualizerSelectionMode = VisualizerSelectionMode.MANUAL,
     val visualizerPalette: VisualizerPalette = VisualizerPalette.VIDOX_NEON,
     val visualizerBarCount: Int = DEFAULT_SPECTRUM_BAR_COUNT,

@@ -17,11 +17,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.example.data.music.MusicLibraryRepository
 import com.example.player.music.MusicPlayerUiState
@@ -118,14 +121,16 @@ fun MusicMiniPlayerBar(
                         tint = MaterialTheme.colorScheme.primary
                     )
                 }
-                IconButton(
-                    onClick = onSkipNext,
-                    modifier = Modifier.testTag("music_mini_next")
-                ) {
-                    Icon(
-                        imageVector = VidoxIcons.SkipNext,
-                        contentDescription = if (isArabic) "التالي" else "Next"
-                    )
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    IconButton(
+                        onClick = onSkipNext,
+                        modifier = Modifier.testTag("music_mini_next")
+                    ) {
+                        Icon(
+                            imageVector = VidoxIcons.SkipPrevious, // "|<" (<) visual glyph -> Next
+                            contentDescription = if (isArabic) "التالي" else "Next"
+                        )
+                    }
                 }
                 IconButton(
                     onClick = onClose,

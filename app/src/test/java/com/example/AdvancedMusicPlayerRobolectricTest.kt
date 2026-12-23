@@ -48,6 +48,7 @@ import com.example.ui.music.AudioSpectrumVisualizer
 import com.example.ui.music.MiniAudioVisualizer
 import com.example.ui.music.MusicControlTab
 import com.example.ui.music.MusicEqualizerSheet
+import com.example.ui.music.MusicMiniPlayerBar
 import com.example.ui.music.MusicPlayerScreen
 import com.example.ui.music.MusicScreenTab
 import com.example.ui.theme.SafiTheme
@@ -358,7 +359,7 @@ class AdvancedMusicPlayerRobolectricTest {
         composeRule.onNodeWithTag("music_play_pause_button").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("music_visualizer_container").performScrollTo().performClick()
         assertNotNull(lastSettings)
-        assertEquals(VisualizerStyle.NEON_SPECTRUM, lastSettings?.visualizerStyle)
+        assertEquals(VisualizerStyle.GRADIENT_SPECTRUM, lastSettings?.visualizerStyle)
 
         // Open Equalizer sheet and verify 10-band EQ preset + Speed/Pitch + Visualizer tabs
         composeRule.onNodeWithTag("music_quick_eq_button").performScrollTo().performClick()
@@ -736,6 +737,10 @@ class AdvancedMusicPlayerRobolectricTest {
         assertFalse(perfConfig.backgroundEffectsEnabled)
         assertTrue(perfConfig.performanceMode)
 
+        // Default and missing-key JSON fall back to CLASSIC_EQUALIZER (معادل كلاسيكي)
+        assertEquals(VisualizerStyle.CLASSIC_EQUALIZER, MusicAudioSettings().visualizerStyle)
+        assertEquals(VisualizerStyle.CLASSIC_EQUALIZER, MusicLibraryRepository.decodeSettings("{}").visualizerStyle)
+
         // Legacy JSON defaults remain safe
         val legacy = MusicLibraryRepository.decodeSettings("""{"visualizerStyle":"NEON_SPECTRUM"}""")
         assertFalse(legacy.dynamicColorEnabled)
@@ -977,5 +982,100 @@ class AdvancedMusicPlayerRobolectricTest {
         composeRule.onNodeWithTag("visualizer_reflection_intensity_slider").assertExists()
         composeRule.onNodeWithTag("visualizer_background_effects_switch").assertExists()
         composeRule.onNodeWithTag("visualizer_performance_mode_switch").assertExists()
+    }
+
+    @Test
+    fun transportButtons_arabicRtlMatchesLeftNextAndRightPrevious() {
+        var nextClicks = 0
+        var prevClicks = 0
+        var miniNextClicks = 0
+        val track = MusicTrack(
+            id = "t_rtl",
+            uri = "content://media/external/audio/media/7",
+            title = "اختبار التنقل",
+            artist = "VIDOX",
+            durationMs = 120_000L
+        )
+        val state = MusicPlayerUiState(
+            libraryTracks = listOf(track),
+            queue = listOf(track),
+            currentIndex = 0,
+            isPlaying = true
+        )
+        composeRule.setContent {
+            SafiTheme(themeMode = AppThemeMode.DARK, language = AppLanguage.ARABIC) {
+                Column {
+                    MusicPlayerScreen(
+                        state = state,
+                        spectrum = SpectrumSnapshot(),
+                        repository = null,
+                        initialTab = MusicScreenTab.NOW_PLAYING,
+                        onBack = {},
+                        onVisibilityChanged = {},
+                        onAddFolderClick = {},
+                        onPickFilesClick = {},
+                        onRemoveFolder = {},
+                        onRefreshLibrary = {},
+                        onPlayTrack = { _, _ -> },
+                        onPlayQueueIndex = {},
+                        onAddToQueue = {},
+                        onRemoveQueueIndex = {},
+                        onMoveQueueItem = { _, _ -> },
+                        onTogglePlayPause = {},
+                        onSkipNext = { nextClicks++ },
+                        onSkipPrevious = { prevClicks++ },
+                        onSeekTo = {},
+                        onToggleShuffle = {},
+                        onCycleRepeat = {},
+                        onSettingsChange = {},
+                        onPresetSelected = {},
+                        onBandGainChange = { _, _ -> },
+                        onResetAudioControls = {},
+                        onCreatePlaylist = {},
+                        onRenamePlaylist = { _, _ -> },
+                        onDeletePlaylist = {},
+                        onAddTrackToPlaylist = { _, _ -> },
+                        onDismissError = {},
+                        modifier = Modifier.weight(1f)
+                    )
+                    MusicMiniPlayerBar(
+                        state = state,
+                        repository = null,
+                        onOpenPlayer = {},
+                        onTogglePlayPause = {},
+                        onSkipNext = { miniNextClicks++ },
+                        onClose = {}
+                    )
+                }
+            }
+        }
+
+        val nextNode = composeRule.onNodeWithTag("music_next_button").performScrollTo()
+        val playNode = composeRule.onNodeWithTag("music_play_pause_button").performScrollTo()
+        val prevNode = composeRule.onNodeWithTag("music_previous_button").performScrollTo()
+
+        val nextBounds = nextNode.fetchSemanticsNode().boundsInRoot
+        val playBounds = playNode.fetchSemanticsNode().boundsInRoot
+        val prevBounds = prevNode.fetchSemanticsNode().boundsInRoot
+
+        assertTrue(
+            "In Arabic RTL, Next button (|<) must be physically LEFT of Play/Pause ($nextBounds vs $playBounds)",
+            nextBounds.left < playBounds.left
+        )
+        assertTrue(
+            "In Arabic RTL, Previous button (>|) must be physically RIGHT of Play/Pause ($prevBounds vs $playBounds)",
+            prevBounds.left > playBounds.left
+        )
+
+        nextNode.performClick()
+        assertEquals(1, nextClicks)
+        assertEquals(0, prevClicks)
+
+        prevNode.performClick()
+        assertEquals(1, nextClicks)
+        assertEquals(1, prevClicks)
+
+        composeRule.onNodeWithTag("music_mini_next").performClick()
+        assertEquals(1, miniNextClicks)
     }
 }

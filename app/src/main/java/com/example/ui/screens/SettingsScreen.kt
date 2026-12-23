@@ -129,7 +129,8 @@ fun SettingsScreen(
     onAddCustomBlockedDomain: (String) -> Unit = {},
     onDownloadFolderSelected: (treeUri: String, folderName: String, displayPath: String) -> Unit = { _, _, _ -> },
     onResetDownloadFolder: () -> Unit = {},
-    onLaunchFolderPickerOverride: (() -> Unit)? = null
+    onLaunchFolderPickerOverride: (() -> Unit)? = null,
+    onOpenAboutVidox: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
@@ -825,6 +826,74 @@ fun SettingsScreen(
                                 }
                             }
                         }
+                    }
+                }
+            }
+
+            // 6. About VIDOX (App Info, Privacy Policy, Contact Us)
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_section_about"),
+                    shape = RoundedCornerShape(VidoxTokens.RadiusCard),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest
+                    ),
+                    elevation = CardDefaults.cardElevation(defaultElevation = VidoxTokens.CardElevation),
+                    border = BorderStroke(
+                        width = VidoxTokens.HairlineBorder,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 64.dp)
+                            .clickable(onClick = onOpenAboutVidox)
+                            .padding(horizontal = 14.dp, vertical = 12.dp)
+                            .testTag("settings_about_vidox_button"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            VidoxIconBadge(
+                                icon = VidoxIcons.Info,
+                                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.8f),
+                                tint = MaterialTheme.colorScheme.primary,
+                                size = VidoxTokens.IconBadgeBox
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = if (strings.isArabic) "حول التطبيق" else "About VIDOX",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (strings.isArabic) {
+                                        "معلومات التطبيق، سياسة الخصوصية، تواصل معنا"
+                                    } else {
+                                        "App info, privacy policy & contact"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        Icon(
+                            imageVector = VidoxIcons.ChevronEnd,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(VidoxTokens.IconLg)
+                        )
                     }
                 }
             }

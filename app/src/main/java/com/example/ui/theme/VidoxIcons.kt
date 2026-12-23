@@ -98,6 +98,8 @@ import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.Email
+import androidx.compose.material.icons.rounded.Policy
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.ui.graphics.vector.ImageVector
 
@@ -216,4 +218,6 @@ object VidoxIcons {
     val CreateNewFolder: ImageVector = Icons.Rounded.CreateNewFolder
     val Bedtime: ImageVector = Icons.Rounded.Bedtime
     val Timer: ImageVector = Icons.Rounded.Timer
+    val Email: ImageVector = Icons.Rounded.Email
+    val Policy: ImageVector = Icons.Rounded.Policy
 }

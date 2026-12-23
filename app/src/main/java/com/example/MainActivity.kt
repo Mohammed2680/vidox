@@ -109,9 +109,11 @@ import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.music.MusicMiniPlayerBar
 import com.example.ui.music.MusicPlayerScreen
 import com.example.ui.music.MusicScreenTab
+import com.example.ui.screens.AboutVidoxScreen
 import com.example.ui.screens.DownloadsScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.LibraryScreen
+import com.example.ui.screens.PrivacyPolicyScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.WhatsAppStatusScreen
 import com.example.ui.security.VaultAuthHelper
@@ -123,6 +125,8 @@ import com.example.ui.theme.VidoxTokens
 
 private const val ROUTE_WHATSAPP_STATUSES = "whatsapp_statuses"
 private const val ROUTE_MUSIC_PLAYER = "music_player"
+private const val ROUTE_ABOUT_VIDOX = "about_vidox"
+private const val ROUTE_PRIVACY_POLICY = "privacy_policy"
 
 private enum class SafiRoute(
     val route: String,
@@ -990,7 +994,29 @@ private fun SafiMainApp(
                             onRefreshBlocklistNow = viewModel::refreshAdultBlocklist,
                             onAddCustomBlockedDomain = viewModel::addCustomBlockedDomain,
                             onDownloadFolderSelected = viewModel::setDownloadTreeFolder,
-                            onResetDownloadFolder = viewModel::resetDownloadFolder
+                            onResetDownloadFolder = viewModel::resetDownloadFolder,
+                            onOpenAboutVidox = {
+                                navController.navigate(ROUTE_ABOUT_VIDOX) {
+                                    launchSingleTop = true
+                                }
+                            }
+                        )
+                    }
+
+                    composable(ROUTE_ABOUT_VIDOX) {
+                        AboutVidoxScreen(
+                            onBack = { navController.popBackStack() },
+                            onOpenPrivacyPolicy = {
+                                navController.navigate(ROUTE_PRIVACY_POLICY) {
+                                    launchSingleTop = true
+                                }
+                            }
+                        )
+                    }
+
+                    composable(ROUTE_PRIVACY_POLICY) {
+                        PrivacyPolicyScreen(
+                            onBack = { navController.popBackStack() }
                         )
                     }
                 }

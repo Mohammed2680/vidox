@@ -23,18 +23,26 @@ import com.example.data.music.MusicLibraryRepository
 import com.example.player.music.EQ_BAND_FREQUENCIES_HZ
 import com.example.player.music.EqualizerPreset
 import com.example.player.music.ExternalAudioIntentResolver
+import com.example.player.music.MusicAudioEngine
 import com.example.player.music.MusicAudioSettings
 import com.example.player.music.MusicDspAudioProcessor
 import com.example.player.music.MusicLibraryGroup
 import com.example.player.music.MusicLibrarySort
+import com.example.player.music.MusicPlaybackController
 import com.example.player.music.MusicPlayerUiState
 import com.example.player.music.MusicPlaylist
 import com.example.player.music.MusicRepeatMode
+import com.example.player.music.MusicSleepTimerManager
 import com.example.player.music.MusicTrack
 import com.example.player.music.Radix2Fft
+import com.example.player.music.SLEEP_TIMER_PRESET_MINUTES
+import com.example.player.music.SleepTimerMode
+import com.example.player.music.SleepTimerState
 import com.example.player.music.SpectrumSnapshot
 import com.example.player.music.VisualizerPalette
+import com.example.player.music.VisualizerSelectionMode
 import com.example.player.music.VisualizerStyle
+import com.example.player.music.pickNextRandomVisualizerStyle
 import com.example.ui.music.AudioSpectrumVisualizer
 import com.example.ui.music.MusicControlTab
 import com.example.ui.music.MusicEqualizerSheet
@@ -565,5 +573,306 @@ class AdvancedMusicPlayerRobolectricTest {
         composeRule.onNodeWithTag("music_library_sort_button").performClick()
         composeRule.onNodeWithTag("music_sort_DURATION_DESC").performClick()
         assertEquals(MusicLibrarySort.DURATION_DESC, selectedSort)
+    }
+
+    @Test
+    fun sleepTimerManager_preventsEarlyStopHandlesExpiryCancelEndOfTrackAndEndOfPlaylist() {
+        val context = ApplicationProvider.getApplicationContext<SafiApplication>()
+        var nowMs = 1_000_000L
+        var pauseCalls = 0
+        val manager = MusicSleepTimerManager(
+            context = context,
+            elapsedRealtimeMs = { nowMs },
+            isTestMode = true
+        )
+        manager.attachServiceCallbacks(
+            onPauseNow = { pauseCalls++ },
+            onScheduleExactDelay = {},
+            onCancelScheduledDelay = {}
+        )
+
+        // Presets and custom duration validation
+        assertEquals(listOf(15, 30, 45, 60, 90, 120), SLEEP_TIMER_PRESET_MINUTES)
+        assertFalse(manager.setDuration(0, 0))
+        assertTrue(manager.setDuration(1, 15))
+        assertEquals(75 * 60_000L, manager.state.value.totalDurationMs)
+        assertEquals("01:15:00", manager.state.value.formatRemaining())
+
+        // Early wake-up must NOT pause playback
+        nowMs += 30 * 60_000L
+        val triggeredEarly = manager.onTimerTrigger()
+        assertFalse("Timer must never pause before target elapsed time", triggeredEarly)
+        assertEquals(0, pauseCalls)
+        assertEquals(SleepTimerMode.DURATION, manager.state.value.mode)
+        assertEquals(45 * 60_000L, manager.state.value.remainingMs)
+
+        // Replacing timer cancels old target
+        val oldTarget = manager.state.value.targetElapsedMs
+        manager.setDurationMinutes(15)
+        assertFalse("Stale alarm intent must be ignored", manager.onTimerTrigger(targetElapsedFromIntent = oldTarget))
+        assertEquals(0, pauseCalls)
+
+        // Exact expiry pauses immediately
+        nowMs += 15 * 60_000L
+        val triggeredExact = manager.onTimerTrigger()
+        assertTrue(triggeredExact)
+        assertEquals(1, pauseCalls)
+        assertEquals(SleepTimerMode.OFF, manager.state.value.mode)
+        assertNotNull(manager.state.value.statusNoticeAr)
+
+        // Cancel does NOT pause playback
+        manager.setDurationMinutes(30)
+        manager.cancelTimer()
+        assertEquals(1, pauseCalls)
+        assertEquals(SleepTimerMode.OFF, manager.state.value.mode)
+
+        // End of track stops on first auto transition
+        manager.setEndOfTrack("track_1")
+        assertTrue(manager.shouldPauseOnAutoTransition(0, 1, 3, isRepeatTransition = false))
+        assertEquals(2, pauseCalls)
+
+        // End of playlist waits until wrapping/reaching final item
+        manager.setEndOfPlaylist()
+        assertFalse(manager.shouldPauseOnAutoTransition(0, 1, 3, isRepeatTransition = false))
+        assertFalse(manager.shouldPauseOnAutoTransition(1, 2, 3, isRepeatTransition = false))
+        assertTrue(manager.shouldPauseOnAutoTransition(2, 0, 3, isRepeatTransition = false))
+        assertEquals(3, pauseCalls)
+
+        // Natural STATE_ENDED also triggers End of Playlist
+        manager.setEndOfPlaylist()
+        assertTrue(manager.onPlaybackEnded())
+        assertEquals(4, pauseCalls)
+    }
+
+    @Test
+    fun repositoryJson_persistsAllTwentyVisualizerStyles() {
+        assertEquals(20, VisualizerStyle.entries.size)
+        VisualizerStyle.entries.forEach { style ->
+            val encoded = MusicLibraryRepository.encodeSettings(
+                MusicAudioSettings(visualizerStyle = style)
+            )
+            val decoded = MusicLibraryRepository.decodeSettings(encoded)
+            assertEquals("Failed round-trip for $style", style, decoded.visualizerStyle)
+        }
+    }
+
+    @Test
+    fun playerTitleAndSleepTimerSheet_renderUpdatedArabicTitleAndControls() {
+        var presetPicked: Int? = null
+        var endOfTrackPicked = false
+        var endOfPlaylistPicked = false
+        val track = MusicTrack(
+            id = "t_sleep",
+            uri = "content://media/external/audio/media/55",
+            title = "Quiet Rain",
+            artist = "VIDOX",
+            durationMs = 180_000L
+        )
+        val state = MusicPlayerUiState(
+            libraryTracks = listOf(track),
+            queue = listOf(track),
+            currentIndex = 0,
+            sleepTimer = SleepTimerState(
+                mode = SleepTimerMode.DURATION,
+                totalDurationMs = 30 * 60_000L,
+                remainingMs = 25 * 60_000L
+            )
+        )
+        composeRule.setContent {
+            SafiTheme(themeMode = AppThemeMode.DARK, language = AppLanguage.ARABIC) {
+                MusicPlayerScreen(
+                    state = state,
+                    spectrum = SpectrumSnapshot(),
+                    repository = null,
+                    initialTab = MusicScreenTab.NOW_PLAYING,
+                    onBack = {},
+                    onVisibilityChanged = {},
+                    onAddFolderClick = {},
+                    onPickFilesClick = {},
+                    onRemoveFolder = {},
+                    onRefreshLibrary = {},
+                    onPlayTrack = { _, _ -> },
+                    onPlayQueueIndex = {},
+                    onAddToQueue = {},
+                    onRemoveQueueIndex = {},
+                    onMoveQueueItem = { _, _ -> },
+                    onTogglePlayPause = {},
+                    onSkipNext = {},
+                    onSkipPrevious = {},
+                    onSeekTo = {},
+                    onToggleShuffle = {},
+                    onCycleRepeat = {},
+                    onSettingsChange = {},
+                    onPresetSelected = {},
+                    onBandGainChange = { _, _ -> },
+                    onResetAudioControls = {},
+                    onCreatePlaylist = {},
+                    onRenamePlaylist = { _, _ -> },
+                    onDeletePlaylist = {},
+                    onAddTrackToPlaylist = { _, _ -> },
+                    onDismissError = {},
+                    onSetSleepTimerMinutes = { presetPicked = it },
+                    onSetSleepTimerEndOfTrack = { endOfTrackPicked = true },
+                    onSetSleepTimerEndOfPlaylist = { endOfPlaylistPicked = true }
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("music_player_title").assertTextContains("مشغل موسيقى")
+        composeRule.onNodeWithText("مشغل الموسيقى المتقدم").assertDoesNotExist()
+        composeRule.onNodeWithTag("sleep_timer_active_chip").assertIsDisplayed().assertTextContains("25:00")
+
+        composeRule.onNodeWithTag("music_open_sleep_timer_topbar").performClick()
+        SLEEP_TIMER_PRESET_MINUTES.forEach { min ->
+            composeRule.onNodeWithTag("sleep_timer_preset_$min").assertExists()
+        }
+        composeRule.onNodeWithTag("sleep_timer_preset_45").performClick()
+        assertEquals(45, presetPicked)
+
+        composeRule.onNodeWithTag("sleep_timer_end_of_track_button").performScrollTo().performClick()
+        assertTrue(endOfTrackPicked)
+
+        composeRule.onNodeWithTag("sleep_timer_end_of_playlist_button").performScrollTo().performClick()
+        assertTrue(endOfPlaylistPicked)
+    }
+
+    @Test
+    fun visualizerRandomMode_defaultsOffAvoidsRepeatsPreservesManualAndPersists() {
+        // 1. New user defaults to MANUAL (Random Auto OFF)
+        val defaultSettings = MusicAudioSettings()
+        assertEquals(VisualizerSelectionMode.MANUAL, defaultSettings.visualizerSelectionMode)
+
+        // 2. Non-repeating helper over 100 consecutive transitions
+        val seeded = kotlin.random.Random(42)
+        var prev: VisualizerStyle? = null
+        repeat(100) {
+            val next = pickNextRandomVisualizerStyle(previous = prev, random = seeded)
+            if (prev != null) {
+                assertTrue("Style must not repeat back-to-back ($prev -> $next)", next != prev)
+            }
+            prev = next
+        }
+
+        // 3. Persistence round-trip + safe default for legacy JSON without mode field
+        val savedManualAndRandom = MusicAudioSettings(
+            visualizerStyle = VisualizerStyle.FIRE_SPECTRUM,
+            visualizerSelectionMode = VisualizerSelectionMode.RANDOM_AUTO
+        )
+        val decoded = MusicLibraryRepository.decodeSettings(
+            MusicLibraryRepository.encodeSettings(savedManualAndRandom)
+        )
+        assertEquals(VisualizerStyle.FIRE_SPECTRUM, decoded.visualizerStyle)
+        assertEquals(VisualizerSelectionMode.RANDOM_AUTO, decoded.visualizerSelectionMode)
+
+        val legacyDecoded = MusicLibraryRepository.decodeSettings("""{"visualizerStyle":"NEON_SPECTRUM"}""")
+        assertEquals(VisualizerStyle.NEON_SPECTRUM, legacyDecoded.visualizerStyle)
+        assertEquals(VisualizerSelectionMode.MANUAL, legacyDecoded.visualizerSelectionMode)
+
+        // 4. Controller lifecycle: off by default, changes only on new track, manual style untouched
+        val app = ApplicationProvider.getApplicationContext<SafiApplication>()
+        val controller = MusicPlaybackController(
+            context = app,
+            repository = app.musicLibraryRepository,
+            audioEngine = MusicAudioEngine(),
+            sleepTimerManager = MusicSleepTimerManager(app, isTestMode = true),
+            styleRandom = kotlin.random.Random(123)
+        )
+        try {
+            val songA = MusicTrack(id = "a", uri = "content://media/audio/1", title = "Song A")
+            val songB = MusicTrack(id = "b", uri = "content://media/audio/2", title = "Song B")
+
+            controller.selectManualVisualizerStyle(VisualizerStyle.MOUNTAIN_SPECTRUM)
+            controller.maybeRollRandomVisualizerForTrack(songA)
+            assertNull("Manual mode must not roll random style", controller.state.value.activeRandomVisualizerStyle)
+            assertEquals(VisualizerStyle.MOUNTAIN_SPECTRUM, controller.state.value.effectiveVisualizerStyle)
+
+            // Enable Random Auto -> Song A gets a random style while manual choice stays saved
+            controller.setVisualizerSelectionMode(VisualizerSelectionMode.RANDOM_AUTO)
+            controller.maybeRollRandomVisualizerForTrack(songA)
+            val styleForA = controller.state.value.effectiveVisualizerStyle
+            assertNotNull(controller.state.value.activeRandomVisualizerStyle)
+            assertEquals(VisualizerStyle.MOUNTAIN_SPECTRUM, controller.state.value.settings.visualizerStyle)
+
+            // Same song re-notified -> style stays fixed during the same song
+            controller.maybeRollRandomVisualizerForTrack(songA)
+            assertEquals(styleForA, controller.state.value.effectiveVisualizerStyle)
+
+            // Next song B -> picks a new style != styleForA
+            controller.maybeRollRandomVisualizerForTrack(songB)
+            val styleForB = controller.state.value.effectiveVisualizerStyle
+            assertTrue("Song B must get a different style than Song A", styleForB != styleForA)
+
+            // Switch back to Manual -> saved manual style restored immediately, random cleared
+            controller.setVisualizerSelectionMode(VisualizerSelectionMode.MANUAL)
+            assertNull(controller.state.value.activeRandomVisualizerStyle)
+            assertEquals(VisualizerStyle.MOUNTAIN_SPECTRUM, controller.state.value.effectiveVisualizerStyle)
+        } finally {
+            controller.releaseController()
+        }
+    }
+
+    @Test
+    fun visualizerSettingsSheet_exposesManualAndRandomAutoModeToggles() {
+        var modePicked: VisualizerSelectionMode? = null
+        var manualStylePicked: VisualizerStyle? = null
+
+        val state = MusicPlayerUiState(
+            settings = MusicAudioSettings(
+                visualizerStyle = VisualizerStyle.GRADIENT_SPECTRUM,
+                visualizerSelectionMode = VisualizerSelectionMode.RANDOM_AUTO
+            ),
+            activeRandomVisualizerStyle = VisualizerStyle.NEON_SPECTRUM
+        )
+        composeRule.setContent {
+            SafiTheme(themeMode = AppThemeMode.DARK, language = AppLanguage.ARABIC) {
+                MusicPlayerScreen(
+                    state = state,
+                    spectrum = SpectrumSnapshot(),
+                    repository = null,
+                    initialTab = MusicScreenTab.NOW_PLAYING,
+                    onBack = {},
+                    onVisibilityChanged = {},
+                    onAddFolderClick = {},
+                    onPickFilesClick = {},
+                    onRemoveFolder = {},
+                    onRefreshLibrary = {},
+                    onPlayTrack = { _, _ -> },
+                    onPlayQueueIndex = {},
+                    onAddToQueue = {},
+                    onRemoveQueueIndex = {},
+                    onMoveQueueItem = { _, _ -> },
+                    onTogglePlayPause = {},
+                    onSkipNext = {},
+                    onSkipPrevious = {},
+                    onSeekTo = {},
+                    onToggleShuffle = {},
+                    onCycleRepeat = {},
+                    onSettingsChange = {},
+                    onPresetSelected = {},
+                    onBandGainChange = { _, _ -> },
+                    onResetAudioControls = {},
+                    onCreatePlaylist = {},
+                    onRenamePlaylist = { _, _ -> },
+                    onDeletePlaylist = {},
+                    onAddTrackToPlaylist = { _, _ -> },
+                    onDismissError = {},
+                    onVisualizerModeChange = { modePicked = it },
+                    onSelectManualVisualizerStyle = { manualStylePicked = it }
+                )
+            }
+        }
+
+        // Badge shows active random style + Auto indicator
+        composeRule.onNodeWithText("طيف نيون • عشوائي", useUnmergedTree = true).assertIsDisplayed()
+
+        composeRule.onNodeWithTag("music_quick_visualizer_button").performScrollTo().performClick()
+        composeRule.onNodeWithTag("visualizer_mode_MANUAL").performClick()
+        assertEquals(VisualizerSelectionMode.MANUAL, modePicked)
+
+        composeRule.onNodeWithTag("visualizer_mode_RANDOM_AUTO").performClick()
+        assertEquals(VisualizerSelectionMode.RANDOM_AUTO, modePicked)
+
+        composeRule.onNodeWithTag("visualizer_style_chip_FIRE_SPECTRUM").performScrollTo().performClick()
+        assertEquals(VisualizerStyle.FIRE_SPECTRUM, manualStylePicked)
     }
 }

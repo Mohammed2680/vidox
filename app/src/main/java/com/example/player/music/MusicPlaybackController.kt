@@ -50,10 +50,26 @@ data class MusicPlayerUiState(
     val hasAudioPermission: Boolean = false,
     val isScanningLibrary: Boolean = false,
     val errorMessageEn: String? = null,
-    val errorMessageAr: String? = null
+    val errorMessageAr: String? = null,
+    val sleepTimer: SleepTimerState = SleepTimerState(),
+    val activeRandomVisualizerStyle: VisualizerStyle? = null
 ) {
     val currentTrack: MusicTrack?
         get() = queue.getOrNull(currentIndex)
+
+    /**
+     * Resolves the style actually rendered on screen.
+     * Preserves [MusicAudioSettings.visualizerStyle] untouched as the user's saved manual choice.
+     */
+    val effectiveVisualizerStyle: VisualizerStyle
+        get() = if (settings.visualizerEnabled &&
+            settings.visualizerSelectionMode == VisualizerSelectionMode.RANDOM_AUTO &&
+            activeRandomVisualizerStyle != null
+        ) {
+            activeRandomVisualizerStyle
+        } else {
+            settings.visualizerStyle
+        }
 }
 
 /**
@@ -64,23 +80,33 @@ data class MusicPlayerUiState(
 class MusicPlaybackController(
     private val context: Context,
     private val repository: MusicLibraryRepository,
-    val audioEngine: MusicAudioEngine
+    val audioEngine: MusicAudioEngine,
+    val sleepTimerManager: MusicSleepTimerManager = MusicSleepTimerManager(context),
+    private val styleRandom: kotlin.random.Random = kotlin.random.Random.Default
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
-    private val _state = MutableStateFlow(MusicPlayerUiState(settings = audioEngine.settings.value))
+    private val _state = MutableStateFlow(
+        MusicPlayerUiState(
+            settings = audioEngine.settings.value,
+            sleepTimer = sleepTimerManager.state.value
+        )
+    )
     val state: StateFlow<MusicPlayerUiState> = _state.asStateFlow()
 
     val spectrum: StateFlow<SpectrumSnapshot> = audioEngine.spectrum
+    val sleepTimer: StateFlow<SleepTimerState> = sleepTimerManager.state
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var mediaController: MediaController? = null
     private var pendingStartAction: ((MediaController) -> Unit)? = null
     private var progressJob: Job? = null
+    private var sleepTickerJob: Job? = null
     private var scanJob: Job? = null
     private var mediaObserverJob: Job? = null
     private var mediaStoreObserver: ContentObserver? = null
     private var isUiVisible = false
+    private var lastRandomStyleTrackId: String? = null
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -110,6 +136,9 @@ class MusicPlaybackController(
                 } else {
                     s
                 }
+            }
+            if (idx in _state.value.queue.indices) {
+                maybeRollRandomVisualizerForTrack(_state.value.queue[idx], forceNew = false)
             }
         }
 
@@ -163,6 +192,16 @@ class MusicPlaybackController(
         scope.launch {
             repository.playlistsFlow.collect { pls ->
                 _state.update { it.copy(playlists = pls) }
+            }
+        }
+        scope.launch {
+            sleepTimerManager.state.collect { timerState ->
+                _state.update { it.copy(sleepTimer = timerState) }
+                if (isUiVisible && timerState.mode == SleepTimerMode.DURATION) {
+                    startSleepTicker()
+                } else {
+                    stopSleepTicker()
+                }
             }
         }
         scope.launch {
@@ -248,6 +287,50 @@ class MusicPlaybackController(
         } else if (!visible) {
             stopProgressPolling()
         }
+        if (visible && sleepTimerManager.state.value.mode == SleepTimerMode.DURATION) {
+            sleepTimerManager.refreshRemaining()
+            startSleepTicker()
+        } else if (!visible) {
+            stopSleepTicker()
+        }
+    }
+
+    private fun startSleepTicker() {
+        if (sleepTickerJob?.isActive == true) return
+        sleepTickerJob = scope.launch {
+            while (isActive && isUiVisible && sleepTimerManager.state.value.mode == SleepTimerMode.DURATION) {
+                sleepTimerManager.refreshRemaining()
+                delay(1000L)
+            }
+        }
+    }
+
+    private fun stopSleepTicker() {
+        sleepTickerJob?.cancel()
+        sleepTickerJob = null
+    }
+
+    fun setSleepTimerMinutes(minutes: Int) {
+        sleepTimerManager.setDurationMinutes(minutes)
+    }
+
+    fun setSleepTimerCustom(hours: Int, minutes: Int): Boolean =
+        sleepTimerManager.setDuration(hours, minutes)
+
+    fun setSleepTimerEndOfTrack() {
+        sleepTimerManager.setEndOfTrack(_state.value.currentTrack?.id)
+    }
+
+    fun setSleepTimerEndOfPlaylist() {
+        sleepTimerManager.setEndOfPlaylist()
+    }
+
+    fun cancelSleepTimer() {
+        sleepTimerManager.cancelTimer(notifyUser = true)
+    }
+
+    fun clearSleepTimerNotice() {
+        sleepTimerManager.clearStatusNotice()
     }
 
     private fun syncCaptureState() {
@@ -320,6 +403,7 @@ class MusicPlaybackController(
                 errorMessageAr = null
             )
         }
+        maybeRollRandomVisualizerForTrack(track, forceNew = false)
         ensureController { mc ->
             val mediaItems = normalizedQueue.map(::toMediaItem)
             mc.setMediaItems(mediaItems, startIdx, 0L)
@@ -355,6 +439,7 @@ class MusicPlaybackController(
                 errorMessageAr = null
             )
         }
+        maybeRollRandomVisualizerForTrack(q[index], forceNew = false)
         ensureController { mc ->
             if (mc.mediaItemCount == q.size) {
                 mc.seekTo(index, 0L)
@@ -478,13 +563,61 @@ class MusicPlaybackController(
     fun updateSettings(newSettings: MusicAudioSettings) {
         val norm = newSettings.normalized()
         audioEngine.applySettings(norm)
-        _state.update { it.copy(settings = norm) }
+        val shouldClearRandom = !norm.visualizerEnabled ||
+            norm.visualizerSelectionMode != VisualizerSelectionMode.RANDOM_AUTO
+        if (shouldClearRandom) {
+            lastRandomStyleTrackId = null
+        }
+        _state.update {
+            it.copy(
+                settings = norm,
+                activeRandomVisualizerStyle = if (shouldClearRandom) null else it.activeRandomVisualizerStyle
+            )
+        }
         mediaController?.let { mc ->
             mc.playbackParameters = PlaybackParameters(norm.speed, norm.pitch)
             mc.volume = norm.volume
         }
         syncCaptureState()
         scope.launch { repository.saveAudioSettings(norm) }
+    }
+
+    fun setVisualizerSelectionMode(mode: VisualizerSelectionMode) {
+        val current = _state.value
+        val updated = current.settings.copy(visualizerSelectionMode = mode)
+        updateSettings(updated)
+        if (mode == VisualizerSelectionMode.RANDOM_AUTO && updated.visualizerEnabled) {
+            current.currentTrack?.let { maybeRollRandomVisualizerForTrack(it, forceNew = true) }
+        }
+    }
+
+    fun selectManualVisualizerStyle(style: VisualizerStyle) {
+        lastRandomStyleTrackId = null
+        val updated = _state.value.settings.copy(
+            visualizerStyle = style,
+            visualizerSelectionMode = VisualizerSelectionMode.MANUAL
+        )
+        updateSettings(updated)
+    }
+
+    /**
+     * Rolls a random style strictly when RANDOM_AUTO mode is enabled AND a new track begins.
+     * Performs zero work when disabled or while the same track continues playing.
+     */
+    internal fun maybeRollRandomVisualizerForTrack(track: MusicTrack, forceNew: Boolean = false) {
+        val current = _state.value
+        if (!current.settings.visualizerEnabled ||
+            current.settings.visualizerSelectionMode != VisualizerSelectionMode.RANDOM_AUTO
+        ) {
+            return
+        }
+        if (!forceNew && lastRandomStyleTrackId == track.id && current.activeRandomVisualizerStyle != null) {
+            return
+        }
+        val previous = current.activeRandomVisualizerStyle ?: current.settings.visualizerStyle
+        val next = pickNextRandomVisualizerStyle(previous = previous, random = styleRandom)
+        lastRandomStyleTrackId = track.id
+        _state.update { it.copy(activeRandomVisualizerStyle = next) }
     }
 
     fun applyPreset(preset: EqualizerPreset) {
@@ -582,6 +715,7 @@ class MusicPlaybackController(
 
     fun releaseController() {
         stopProgressPolling()
+        stopSleepTicker()
         unregisterMediaStoreObserver()
         scanJob?.cancel()
         scanJob = null

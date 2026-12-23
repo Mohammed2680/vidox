@@ -65,7 +65,9 @@ import com.example.player.music.EqualizerPreset
 import com.example.player.music.MAX_SPECTRUM_BAR_COUNT
 import com.example.player.music.MIN_SPECTRUM_BAR_COUNT
 import com.example.player.music.MusicAudioSettings
+import com.example.player.music.SpectrumSnapshot
 import com.example.player.music.VisualizerPalette
+import com.example.player.music.VisualizerSelectionMode
 import com.example.player.music.VisualizerStyle
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -84,6 +86,11 @@ enum class MusicControlTab {
 fun MusicEqualizerSheet(
     settings: MusicAudioSettings,
     initialTab: MusicControlTab = MusicControlTab.EQUALIZER,
+    spectrum: SpectrumSnapshot = SpectrumSnapshot(),
+    isPlaying: Boolean = false,
+    activeVisualizerStyle: VisualizerStyle = settings.visualizerStyle,
+    onVisualizerModeChange: (VisualizerSelectionMode) -> Unit = {},
+    onSelectManualStyle: (VisualizerStyle) -> Unit = {},
     onSettingsChange: (MusicAudioSettings) -> Unit,
     onPresetSelected: (EqualizerPreset) -> Unit,
     onBandGainChange: (Int, Float) -> Unit,
@@ -187,7 +194,12 @@ fun MusicEqualizerSheet(
                     )
                     MusicControlTab.VISUALIZER -> VisualizerSettingsTab(
                         settings = settings,
+                        activeVisualizerStyle = activeVisualizerStyle,
+                        spectrum = spectrum,
+                        isPlaying = isPlaying,
                         isArabic = isArabic,
+                        onVisualizerModeChange = onVisualizerModeChange,
+                        onSelectManualStyle = onSelectManualStyle,
                         onSettingsChange = onSettingsChange
                     )
                 }
@@ -419,9 +431,19 @@ private fun SpeedPitchTab(
 @Composable
 private fun VisualizerSettingsTab(
     settings: MusicAudioSettings,
+    activeVisualizerStyle: VisualizerStyle,
+    spectrum: SpectrumSnapshot,
+    isPlaying: Boolean,
     isArabic: Boolean,
+    onVisualizerModeChange: (VisualizerSelectionMode) -> Unit,
+    onSelectManualStyle: (VisualizerStyle) -> Unit,
     onSettingsChange: (MusicAudioSettings) -> Unit
 ) {
+    val staticPreview = remember { buildVisualizerPreviewSnapshot(barCount = 20) }
+    val hasLiveSpectrum = isPlaying && spectrum.bands.any { it > 0.01f }
+    val previewSnapshot = if (hasLiveSpectrum) spectrum else staticPreview
+    val isRandomAuto = settings.visualizerSelectionMode == VisualizerSelectionMode.RANDOM_AUTO
+
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -446,23 +468,135 @@ private fun VisualizerSettingsTab(
         )
     }
 
+    // Independent Style Selection Mode (Manual by default / optional Random Auto)
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = if (isArabic) "وضع اختيار نمط الطيف" else "Style Selection Mode",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                VisualizerSelectionMode.entries.forEach { mode ->
+                    val selected = settings.visualizerSelectionMode == mode
+                    FilterChip(
+                        selected = selected,
+                        onClick = { onVisualizerModeChange(mode) },
+                        enabled = settings.visualizerEnabled,
+                        label = {
+                            Text(
+                                text = if (isArabic) mode.labelAr else mode.labelEn,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                            selectedLabelColor = MaterialTheme.colorScheme.primary
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("visualizer_mode_${mode.name}")
+                    )
+                }
+            }
+            Text(
+                text = if (isRandomAuto) {
+                    if (isArabic) "يختار تصميماً عشوائياً جديداً عند بدء كل أغنية دون تكرار المتتالي؛ حركة الطيف تبقى من تحليل FFT الحقيقي. اختيار أي نمط بالأسفل يعيدك للوضع اليدوي."
+                    else "Picks a new style on each new song without back-to-back repeats; bar motion stays 100% real FFT. Picking any style below switches back to Manual."
+                } else {
+                    if (isArabic) "الاختيار اليدوي مفعّل: يبقى نمط الطيف الذي تختاره ثابتاً حتى تقوم بتغييره بنفسك."
+                    else "Manual mode active: your selected style stays locked until you change it."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+
     Text(
-        text = if (isArabic) "نمط العرض (8 أنماط)" else "Visualizer Style (8 modes)",
+        text = if (isArabic) {
+            "نمط العرض (${VisualizerStyle.entries.size} نمطاً) — معاينة مباشرة"
+        } else {
+            "Visualizer Style (${VisualizerStyle.entries.size} modes) — Preview"
+        },
         style = MaterialTheme.typography.labelLarge,
         fontWeight = FontWeight.SemiBold
     )
 
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        VisualizerStyle.entries.forEach { style ->
-            FilterChip(
-                selected = settings.visualizerStyle == style,
-                onClick = { onSettingsChange(settings.copy(visualizerStyle = style)) },
-                label = { Text(if (isArabic) style.labelAr else style.labelEn) },
-                modifier = Modifier.testTag("visualizer_style_chip_${style.name}")
-            )
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        VisualizerStyle.entries.chunked(2).forEach { pair ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                pair.forEach { style ->
+                    val isCurrentlyRendered = activeVisualizerStyle == style
+                    val isSavedManual = !isRandomAuto && settings.visualizerStyle == style
+                    val highlighted = isCurrentlyRendered || isSavedManual
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (highlighted) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                        else MaterialTheme.colorScheme.surfaceContainerLowest,
+                        border = BorderStroke(
+                            if (highlighted) 2.dp else 1.dp,
+                            if (highlighted) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { onSelectManualStyle(style) }
+                            .testTag("visualizer_style_chip_${style.name}")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(54.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color(0xFF0A0E17))
+                                    .padding(horizontal = 6.dp, vertical = 6.dp)
+                            ) {
+                                AudioSpectrumVisualizer(
+                                    snapshot = previewSnapshot,
+                                    style = style,
+                                    palette = settings.visualizerPalette,
+                                    enabled = true,
+                                    isPlaying = true,
+                                    accessibilityLabel = if (isArabic) style.labelAr else style.labelEn
+                                )
+                            }
+                            Text(
+                                text = if (isArabic) style.labelAr else style.labelEn,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (highlighted) FontWeight.Bold else FontWeight.Medium,
+                                color = if (highlighted) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
+                }
+                if (pair.size == 1) {
+                    Spacer(Modifier.weight(1f))
+                }
+            }
         }
     }
 

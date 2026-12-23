@@ -97,6 +97,8 @@ import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.CreateNewFolder
+import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.ui.graphics.vector.ImageVector
 
 /**
@@ -212,4 +214,6 @@ object VidoxIcons {
     val QueueMusic: ImageVector = Icons.AutoMirrored.Rounded.QueueMusic
     val PlaylistAdd: ImageVector = Icons.AutoMirrored.Rounded.PlaylistAdd
     val CreateNewFolder: ImageVector = Icons.Rounded.CreateNewFolder
+    val Bedtime: ImageVector = Icons.Rounded.Bedtime
+    val Timer: ImageVector = Icons.Rounded.Timer
 }

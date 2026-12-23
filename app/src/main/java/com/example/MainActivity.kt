@@ -883,7 +883,15 @@ private fun SafiMainApp(
                             onRenamePlaylist = musicController::renamePlaylist,
                             onDeletePlaylist = musicController::deletePlaylist,
                             onAddTrackToPlaylist = musicController::addTrackToPlaylist,
-                            onDismissError = musicController::clearError
+                            onDismissError = musicController::clearError,
+                            onSetSleepTimerMinutes = musicController::setSleepTimerMinutes,
+                            onSetSleepTimerCustom = musicController::setSleepTimerCustom,
+                            onSetSleepTimerEndOfTrack = musicController::setSleepTimerEndOfTrack,
+                            onSetSleepTimerEndOfPlaylist = musicController::setSleepTimerEndOfPlaylist,
+                            onCancelSleepTimer = musicController::cancelSleepTimer,
+                            onClearSleepTimerNotice = musicController::clearSleepTimerNotice,
+                            onVisualizerModeChange = musicController::setVisualizerSelectionMode,
+                            onSelectManualVisualizerStyle = musicController::selectManualVisualizerStyle
                         )
                     }
 

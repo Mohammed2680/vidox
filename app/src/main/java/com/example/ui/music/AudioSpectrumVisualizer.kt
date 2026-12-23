@@ -32,7 +32,7 @@ import kotlin.math.sin
 
 /**
  * Pure Jetpack Compose Canvas visualizer rendering real FFT magnitudes and PCM waveforms
- * across all 8 selectable styles. Completely decoupled from audio FFT calculation.
+ * across all 20 selectable styles. Completely decoupled from audio FFT calculation.
  */
 @Composable
 fun AudioSpectrumVisualizer(
@@ -97,8 +97,70 @@ fun AudioSpectrumVisualizer(
             VisualizerStyle.MINIMAL_SPECTRUM -> drawMinimalSpectrum(
                 bands, peaks, startColor, endColor, idleTrackColor, hasEnergy
             )
+            VisualizerStyle.NEON_SPECTRUM -> drawNeonSpectrum(
+                bands, peaks, startColor, midColor, endColor, accentColor, hasEnergy
+            )
+            VisualizerStyle.EQUALIZER_3D -> drawEqualizer3D(
+                bands, peaks, startColor, midColor, endColor, accentColor, hasEnergy
+            )
+            VisualizerStyle.CIRCULAR_WAVE -> drawCircularWave(
+                bands, waveform, snapshot.bassEnergy, startColor, midColor, endColor, accentColor, hasEnergy
+            )
+            VisualizerStyle.DUAL_SPECTRUM -> drawDualSpectrum(
+                bands, startColor, midColor, endColor, accentColor, hasEnergy
+            )
+            VisualizerStyle.MOUNTAIN_SPECTRUM -> drawMountainSpectrum(
+                bands, startColor, midColor, endColor, accentColor, hasEnergy
+            )
+            VisualizerStyle.PARTICLE_SPECTRUM -> drawParticleSpectrum(
+                bands, peaks, startColor, midColor, endColor, accentColor, hasEnergy
+            )
+            VisualizerStyle.TUNNEL_SPECTRUM -> drawTunnelSpectrum(
+                bands, snapshot.bassEnergy, snapshot.midEnergy, snapshot.trebleEnergy,
+                startColor, midColor, endColor, accentColor, hasEnergy
+            )
+            VisualizerStyle.SMOOTH_WAVE -> drawSmoothWave(
+                waveform, bands, snapshot.bassEnergy, startColor, midColor, endColor, accentColor, hasEnergy
+            )
+            VisualizerStyle.FIRE_SPECTRUM -> drawFireSpectrum(
+                bands, peaks, hasEnergy
+            )
+            VisualizerStyle.PULSE_SPECTRUM -> drawPulseSpectrum(
+                bands, snapshot.bassEnergy, snapshot.midEnergy, snapshot.trebleEnergy,
+                startColor, midColor, endColor, accentColor, hasEnergy
+            )
+            VisualizerStyle.LED_MATRIX -> drawLedMatrix(
+                bands, peaks, startColor, midColor, endColor, accentColor, hasEnergy
+            )
+            VisualizerStyle.AURORA_RIBBON -> drawAuroraRibbon(
+                bands, snapshot.bassEnergy, snapshot.midEnergy, snapshot.trebleEnergy,
+                startColor, midColor, endColor, accentColor, hasEnergy
+            )
         }
     }
+}
+
+/**
+ * Deterministic static spectrum snapshot used strictly inside the style selector preview
+ * cards when audio is paused so users can visually compare styles before choosing.
+ * The live Now Playing visualizer never uses this helper.
+ */
+internal fun buildVisualizerPreviewSnapshot(barCount: Int = 24): SpectrumSnapshot {
+    val bands = FloatArray(barCount) { i ->
+        val t = i.toFloat() / max(1, barCount - 1)
+        (0.28f + 0.56f * kotlin.math.abs(sin(t * PI * 2.4).toFloat()) * (1f - t * 0.25f)).coerceIn(0.12f, 0.96f)
+    }
+    val peaks = FloatArray(barCount) { i -> (bands[i] + 0.10f).coerceAtMost(1f) }
+    val waveform = FloatArray(48) { i -> (sin(i * 0.34) * 0.65 + cos(i * 0.17) * 0.28).toFloat() }
+    return SpectrumSnapshot(
+        bands = bands,
+        peaks = peaks,
+        waveform = waveform,
+        bassEnergy = 0.72f,
+        midEnergy = 0.54f,
+        trebleEnergy = 0.38f,
+        timestampMs = 0L
+    )
 }
 
 private fun DrawScope.bandColor(

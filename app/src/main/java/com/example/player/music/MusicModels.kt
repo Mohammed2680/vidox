@@ -148,7 +148,79 @@ enum class VisualizerStyle(
     RADIAL_BARS("Radial Bars", "أعمدة شعاعية"),
     FREQUENCY_WAVES("Frequency Waves", "موجات ترددية"),
     MIRROR_SPECTRUM("Mirror Spectrum", "طيف مرآة"),
-    MINIMAL_SPECTRUM("Minimal Spectrum", "طيف بسيط")
+    MINIMAL_SPECTRUM("Minimal Spectrum", "طيف بسيط"),
+    NEON_SPECTRUM("Neon Spectrum", "طيف نيون"),
+    EQUALIZER_3D("3D Equalizer", "معادل ثلاثي الأبعاد"),
+    CIRCULAR_WAVE("Circular Wave", "موجة دائرية"),
+    DUAL_SPECTRUM("Dual Spectrum", "طيف مزدوج"),
+    MOUNTAIN_SPECTRUM("Mountain Spectrum", "طيف جبلي"),
+    PARTICLE_SPECTRUM("Particle Spectrum", "طيف جسيمات"),
+    TUNNEL_SPECTRUM("Tunnel Spectrum", "طيف نفق"),
+    SMOOTH_WAVE("Smooth Wave", "موجة انسيابية"),
+    FIRE_SPECTRUM("Fire Spectrum", "طيف ناري"),
+    PULSE_SPECTRUM("Pulse Spectrum", "طيف نبضي"),
+    LED_MATRIX("LED Matrix", "مصفوفة LED"),
+    AURORA_RIBBON("Aurora Ribbon", "شريط الشفق")
+}
+
+enum class VisualizerSelectionMode(
+    val labelEn: String,
+    val labelAr: String
+) {
+    MANUAL("Manual Selection", "اختيار يدوي"),
+    RANDOM_AUTO("Random Auto", "اختيار تلقائي عشوائي")
+}
+
+/**
+ * Picks a random [VisualizerStyle] independently for each call while avoiding
+ * repeating [previous] whenever more than one style is available.
+ * Affects only visual style selection — never bar motion or FFT magnitudes.
+ */
+fun pickNextRandomVisualizerStyle(
+    previous: VisualizerStyle?,
+    available: List<VisualizerStyle> = VisualizerStyle.entries,
+    random: kotlin.random.Random = kotlin.random.Random.Default
+): VisualizerStyle {
+    if (available.isEmpty()) return VisualizerStyle.GRADIENT_SPECTRUM
+    if (available.size == 1) return available.first()
+    val candidates = if (previous != null) available.filter { it != previous } else available
+    val pool = if (candidates.isNotEmpty()) candidates else available
+    return pool[random.nextInt(pool.size)]
+}
+
+val SLEEP_TIMER_PRESET_MINUTES: List<Int> = listOf(15, 30, 45, 60, 90, 120)
+
+enum class SleepTimerMode {
+    OFF,
+    DURATION,
+    END_OF_TRACK,
+    END_OF_PLAYLIST
+}
+
+@Immutable
+data class SleepTimerState(
+    val mode: SleepTimerMode = SleepTimerMode.OFF,
+    val targetElapsedMs: Long = 0L,
+    val totalDurationMs: Long = 0L,
+    val remainingMs: Long = 0L,
+    val armedTrackId: String? = null,
+    val statusNoticeEn: String? = null,
+    val statusNoticeAr: String? = null
+) {
+    val isActive: Boolean
+        get() = mode != SleepTimerMode.OFF
+
+    fun formatRemaining(): String {
+        val totalSeconds = ((remainingMs.coerceAtLeast(0L) + 999L) / 1000L)
+        val hours = totalSeconds / 3600L
+        val minutes = (totalSeconds % 3600L) / 60L
+        val seconds = totalSeconds % 60L
+        return if (hours > 0L) {
+            String.format("%02d:%02d:%02d", hours, minutes, seconds)
+        } else {
+            String.format("%02d:%02d", minutes, seconds)
+        }
+    }
 }
 
 enum class VisualizerPalette(
@@ -207,6 +279,7 @@ data class MusicAudioSettings(
     val limiterEnabled: Boolean = true,
     val visualizerEnabled: Boolean = true,
     val visualizerStyle: VisualizerStyle = VisualizerStyle.GRADIENT_SPECTRUM,
+    val visualizerSelectionMode: VisualizerSelectionMode = VisualizerSelectionMode.MANUAL,
     val visualizerPalette: VisualizerPalette = VisualizerPalette.VIDOX_NEON,
     val visualizerBarCount: Int = DEFAULT_SPECTRUM_BAR_COUNT,
     val visualizerSensitivity: Float = 1.2f,

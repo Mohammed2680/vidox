@@ -351,7 +351,7 @@ fun LibraryScreen(
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = if (strings.isArabic) "مشغل الموسيقى المتقدم" else "Advanced Music Player",
+                                    text = if (strings.isArabic) "مشغل موسيقى" else "Music Player",
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold
                                 )

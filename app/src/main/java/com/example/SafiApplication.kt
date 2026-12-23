@@ -62,11 +62,16 @@ class SafiApplication : Application() {
         )
     }
 
+    val musicSleepTimerManager: com.example.player.music.MusicSleepTimerManager by lazy {
+        com.example.player.music.MusicSleepTimerManager(context = applicationContext)
+    }
+
     val musicPlaybackController: MusicPlaybackController by lazy {
         MusicPlaybackController(
             context = applicationContext,
             repository = musicLibraryRepository,
-            audioEngine = musicAudioEngine
+            audioEngine = musicAudioEngine,
+            sleepTimerManager = musicSleepTimerManager
         )
     }
 

@@ -614,6 +614,7 @@ class MusicLibraryRepository(
             obj.put("limiterEnabled", s.limiterEnabled)
             obj.put("visualizerEnabled", s.visualizerEnabled)
             obj.put("visualizerStyle", s.visualizerStyle.name)
+            obj.put("visualizerSelectionMode", s.visualizerSelectionMode.name)
             obj.put("visualizerPalette", s.visualizerPalette.name)
             obj.put("visualizerBarCount", s.visualizerBarCount)
             obj.put("visualizerSensitivity", s.visualizerSensitivity.toDouble())
@@ -646,6 +647,14 @@ class MusicLibraryRepository(
                     visualizerStyle = runCatching {
                         VisualizerStyle.valueOf(obj.optString("visualizerStyle", VisualizerStyle.GRADIENT_SPECTRUM.name))
                     }.getOrDefault(VisualizerStyle.GRADIENT_SPECTRUM),
+                    visualizerSelectionMode = runCatching {
+                        com.example.player.music.VisualizerSelectionMode.valueOf(
+                            obj.optString(
+                                "visualizerSelectionMode",
+                                com.example.player.music.VisualizerSelectionMode.MANUAL.name
+                            )
+                        )
+                    }.getOrDefault(com.example.player.music.VisualizerSelectionMode.MANUAL),
                     visualizerPalette = runCatching {
                         VisualizerPalette.valueOf(obj.optString("visualizerPalette", VisualizerPalette.VIDOX_NEON.name))
                     }.getOrDefault(VisualizerPalette.VIDOX_NEON),

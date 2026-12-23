@@ -55,7 +55,9 @@ import com.example.player.music.MusicLibrarySort
 import com.example.player.music.MusicPlayerUiState
 import com.example.player.music.MusicRepeatMode
 import com.example.player.music.MusicTrack
+import com.example.player.music.SleepTimerMode
 import com.example.player.music.SpectrumSnapshot
+import com.example.player.music.VisualizerSelectionMode
 import com.example.player.music.VisualizerStyle
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -104,6 +106,23 @@ fun MusicPlayerScreen(
     onDeletePlaylist: (String) -> Unit,
     onAddTrackToPlaylist: (String, String) -> Unit,
     onDismissError: () -> Unit,
+    onSetSleepTimerMinutes: (Int) -> Unit = {},
+    onSetSleepTimerCustom: (Int, Int) -> Boolean = { _, _ -> false },
+    onSetSleepTimerEndOfTrack: () -> Unit = {},
+    onSetSleepTimerEndOfPlaylist: () -> Unit = {},
+    onCancelSleepTimer: () -> Unit = {},
+    onClearSleepTimerNotice: () -> Unit = {},
+    onVisualizerModeChange: (VisualizerSelectionMode) -> Unit = { mode ->
+        onSettingsChange(state.settings.copy(visualizerSelectionMode = mode))
+    },
+    onSelectManualVisualizerStyle: (VisualizerStyle) -> Unit = { style ->
+        onSettingsChange(
+            state.settings.copy(
+                visualizerStyle = style,
+                visualizerSelectionMode = VisualizerSelectionMode.MANUAL
+            )
+        )
+    },
     modifier: Modifier = Modifier
 ) {
     val isArabic = LocalAppStrings.current.isArabic
@@ -111,6 +130,7 @@ fun MusicPlayerScreen(
     var searchQuery by remember { mutableStateOf("") }
     var showControlsSheet by remember { mutableStateOf(false) }
     var controlsSheetTab by remember { mutableStateOf(MusicControlTab.EQUALIZER) }
+    var showSleepTimerSheet by remember { mutableStateOf(false) }
     var playlistPickerTarget by remember { mutableStateOf<MusicTrack?>(null) }
 
     DisposableEffect(Unit) {
@@ -139,24 +159,38 @@ fun MusicPlayerScreen(
                     )
                 }
                 Text(
-                    text = if (isArabic) "مشغل الموسيقى المتقدم" else "VIDOX Music",
+                    text = if (isArabic) "مشغل موسيقى" else "Music Player",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.testTag("music_player_title")
                 )
-                IconButton(
-                    onClick = {
-                        controlsSheetTab = MusicControlTab.EQUALIZER
-                        showControlsSheet = true
-                    },
-                    modifier = Modifier.testTag("music_open_eq_topbar")
-                ) {
-                    Icon(
-                        imageVector = VidoxIcons.Equalizer,
-                        contentDescription = if (isArabic) "المعادل الصوتي" else "Equalizer",
-                        tint = MaterialTheme.colorScheme.primary
-                    )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = { showSleepTimerSheet = true },
+                        modifier = Modifier.testTag("music_open_sleep_timer_topbar")
+                    ) {
+                        Icon(
+                            imageVector = VidoxIcons.Bedtime,
+                            contentDescription = if (isArabic) "مؤقت إيقاف الموسيقى" else "Sleep Timer",
+                            tint = if (state.sleepTimer.isActive) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    IconButton(
+                        onClick = {
+                            controlsSheetTab = MusicControlTab.EQUALIZER
+                            showControlsSheet = true
+                        },
+                        modifier = Modifier.testTag("music_open_eq_topbar")
+                    ) {
+                        Icon(
+                            imageVector = VidoxIcons.Equalizer,
+                            contentDescription = if (isArabic) "المعادل الصوتي" else "Equalizer",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
                 }
             }
 
@@ -186,6 +220,78 @@ fun MusicPlayerScreen(
                             .weight(1f)
                             .testTag("music_tab_${tab.name}")
                     )
+                }
+            }
+
+            // Active Sleep Timer compact countdown pill (tappable to modify/cancel)
+            if (state.sleepTimer.isActive) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .align(Alignment.CenterHorizontally)
+                        .padding(vertical = 4.dp)
+                        .clickable { showSleepTimerSheet = true }
+                        .testTag("sleep_timer_active_chip")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = VidoxIcons.Bedtime,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = when (state.sleepTimer.mode) {
+                                SleepTimerMode.DURATION -> state.sleepTimer.formatRemaining()
+                                SleepTimerMode.END_OF_TRACK -> if (isArabic) "إيقاف بعد الأغنية الحالية" else "Stop after song"
+                                SleepTimerMode.END_OF_PLAYLIST -> if (isArabic) "إيقاف بعد قائمة التشغيل" else "Stop after playlist"
+                                SleepTimerMode.OFF -> ""
+                            },
+                            fontFamily = if (state.sleepTimer.mode == SleepTimerMode.DURATION) JetBrainsMonoFontFamily else null,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            }
+
+            // Transient Sleep Timer status notice (activated / cancelled / finished)
+            val sleepNotice = if (isArabic) state.sleepTimer.statusNoticeAr else state.sleepTimer.statusNoticeEn
+            if (!sleepNotice.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
+                        .testTag("sleep_timer_status_notice")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = sleepNotice,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(onClick = onClearSleepTimerNotice) {
+                            Icon(
+                                imageVector = VidoxIcons.Close,
+                                contentDescription = if (isArabic) "إغلاق التنبيه" else "Dismiss",
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer
+                            )
+                        }
+                    }
                 }
             }
 
@@ -231,8 +337,8 @@ fun MusicPlayerScreen(
                         },
                         onCycleVisualizerStyle = {
                             val styles = VisualizerStyle.entries
-                            val nextIdx = (styles.indexOf(state.settings.visualizerStyle) + 1) % styles.size
-                            onSettingsChange(state.settings.copy(visualizerStyle = styles[nextIdx]))
+                            val nextIdx = (styles.indexOf(state.effectiveVisualizerStyle) + 1) % styles.size
+                            onSelectManualVisualizerStyle(styles[nextIdx])
                         },
                         onAddToPlaylist = { state.currentTrack?.let { playlistPickerTarget = it } },
                         onTogglePlayPause = onTogglePlayPause,
@@ -292,11 +398,30 @@ fun MusicPlayerScreen(
         MusicEqualizerSheet(
             settings = state.settings,
             initialTab = controlsSheetTab,
+            spectrum = spectrum,
+            isPlaying = state.isPlaying,
+            activeVisualizerStyle = state.effectiveVisualizerStyle,
+            onVisualizerModeChange = onVisualizerModeChange,
+            onSelectManualStyle = onSelectManualVisualizerStyle,
             onSettingsChange = onSettingsChange,
             onPresetSelected = onPresetSelected,
             onBandGainChange = onBandGainChange,
             onResetAll = onResetAudioControls,
             onDismiss = { showControlsSheet = false }
+        )
+    }
+
+    if (showSleepTimerSheet) {
+        MusicSleepTimerSheet(
+            sleepTimer = state.sleepTimer,
+            hasCurrentTrack = state.currentTrack != null,
+            hasQueue = state.queue.isNotEmpty(),
+            onSelectPresetMinutes = onSetSleepTimerMinutes,
+            onSetCustomDuration = onSetSleepTimerCustom,
+            onSelectEndOfTrack = onSetSleepTimerEndOfTrack,
+            onSelectEndOfPlaylist = onSetSleepTimerEndOfPlaylist,
+            onCancelTimer = onCancelSleepTimer,
+            onDismiss = { showSleepTimerSheet = false }
         )
     }
 
@@ -413,19 +538,29 @@ private fun NowPlayingContent(
             ) {
                 AudioSpectrumVisualizer(
                     snapshot = spectrum,
-                    style = state.settings.visualizerStyle,
+                    style = state.effectiveVisualizerStyle,
                     palette = state.settings.visualizerPalette,
                     enabled = state.settings.visualizerEnabled,
                     isPlaying = state.isPlaying,
                     accessibilityLabel = if (isArabic) "مُحلّل الطيف الصوتي" else "Audio spectrum visualizer"
                 )
+                val activeStyle = state.effectiveVisualizerStyle
+                val isRandomMode = state.settings.visualizerEnabled &&
+                    state.settings.visualizerSelectionMode == VisualizerSelectionMode.RANDOM_AUTO
                 Surface(
                     shape = RoundedCornerShape(999.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
-                    modifier = Modifier.align(Alignment.TopEnd)
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .testTag("music_visualizer_style_badge")
                 ) {
                     Text(
-                        text = if (isArabic) state.settings.visualizerStyle.labelAr else state.settings.visualizerStyle.labelEn,
+                        text = buildString {
+                            append(if (isArabic) activeStyle.labelAr else activeStyle.labelEn)
+                            if (isRandomMode) {
+                                append(if (isArabic) " • عشوائي" else " • Auto")
+                            }
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)

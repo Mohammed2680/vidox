@@ -934,4 +934,73 @@ class ContentProtectionRobolectricTest {
         assertTrue(secondReport.canDownload)
         assertEquals(1, openCounts.get())
     }
+
+    // Scenario 13: X (Twitter) links are NEVER pre-blocked by handle/path regex — allowed if content is clean,
+    // blocked strictly if actual content is explicit/pornographic; spoofed domains & t.co redirects stay guarded.
+    @Test
+    fun scenario13_xPlatform_allowsCleanPostsAfterScanEvenWithKeywordInPath_blocksOnlyExplicitContent() = runBlocking {
+        val cleanBitmap = createCleanLandscapeBitmap()
+        val explicitBitmap = createExplicitExposureBitmap()
+
+        val cleanEngine = buildEngine(
+            thumbnailOutcome = ThumbnailBitmapFetcher.FetchOutcome.Loaded(cleanBitmap),
+            frameMap = { cleanBitmap }
+        )
+
+        val keywordPathXUrl = "https://x.com/nsfw_news/status/123456"
+        assertEquals(
+            ContentProtectionEngine.ProtectionScope.X_TWITTER,
+            cleanEngine.classifyProtectionScope(keywordPathXUrl)
+        )
+        assertEquals(
+            ContentProtectionEngine.ProtectionScope.X_TWITTER,
+            cleanEngine.classifyProtectionScope("https://twitter.com/adult/status/789")
+        )
+        // t.co stays a shortener so redirects to adult sites are caught
+        assertEquals(
+            ContentProtectionEngine.ProtectionScope.SHORTENER_NEEDS_RESOLUTION,
+            cleanEngine.classifyProtectionScope("https://t.co/abc123")
+        )
+        // Spoofed host ending in an adult domain MUST still be blocked immediately
+        assertEquals(
+            ContentProtectionEngine.ProtectionScope.ADULT_WEBSITE,
+            cleanEngine.classifyProtectionScope("https://x.com.pornhub.com/video")
+        )
+
+        // Pre-check must NOT block direct X links before extracting and scanning content
+        val preCheck = cleanEngine.preCheckUrlBeforeExtraction(keywordPathXUrl, UserPreferences())
+        assertTrue(preCheck is UrlSafetyInspector.InspectionResult.Clean)
+
+        // Clean content on X (even with /nsfw_news/ or /adult/ in URL) MUST pass after scanning
+        val cleanXPost = makeCleanVideo(
+            sourceUrl = keywordPathXUrl,
+            platform = SocialPlatform.X_TWITTER,
+            title = "Documentary clip about internet safety"
+        )
+        val cleanReport = cleanEngine.analyzeExtractedMedia(cleanXPost, UserPreferences())
+        assertEquals(ContentSafetyClassification.SAFE, cleanReport.classification)
+        assertTrue(cleanReport.canPreviewAndPlay)
+        assertTrue(cleanReport.canDownload)
+
+        // Explicit content on X MUST be blocked after scanning
+        val explicitEngine = buildEngine(
+            thumbnailOutcome = ThumbnailBitmapFetcher.FetchOutcome.Loaded(explicitBitmap),
+            frameMap = { explicitBitmap }
+        )
+        val explicitXReport = explicitEngine.analyzeExtractedMedia(cleanXPost, UserPreferences())
+        assertEquals(ContentSafetyClassification.EXPLICIT_BLOCKED, explicitXReport.classification)
+        assertFalse(explicitXReport.canPreviewAndPlay)
+        assertFalse(explicitXReport.canDownload)
+
+        // Explicit text beyond the first 120 chars (in description) MUST be caught after scanning
+        val longExplicitXPost = makeCleanVideo(
+            sourceUrl = keywordPathXUrl,
+            platform = SocialPlatform.X_TWITTER,
+            title = "Clean title ".repeat(10).trim(),
+            description = "Normal intro text " + "a".repeat(120) + " explicit xxx porn video"
+        )
+        val longTextReport = cleanEngine.analyzeExtractedMedia(longExplicitXPost, UserPreferences())
+        assertEquals(ContentSafetyClassification.EXPLICIT_BLOCKED, longTextReport.classification)
+        assertFalse(longTextReport.canDownload)
+    }
 }

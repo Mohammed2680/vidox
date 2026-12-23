@@ -72,6 +72,7 @@ import com.example.ui.components.formatDuration
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.VidoxIcons
+import com.example.ui.navigation.RegisterTransientDismissHandler
 import com.example.ui.theme.VidoxTokens
 
 @Composable
@@ -94,6 +95,10 @@ fun WhatsAppStatusScreen(
     val strings = LocalAppStrings.current
     val context = LocalContext.current
     var deleteConfirmTarget by remember { mutableStateOf<WhatsAppStatusItem?>(null) }
+
+    RegisterTransientDismissHandler {
+        deleteConfirmTarget = null
+    }
 
     BackHandler {
         if (state.selectedIds.isNotEmpty()) {

@@ -52,10 +52,13 @@ data class MusicPlayerUiState(
     val errorMessageEn: String? = null,
     val errorMessageAr: String? = null,
     val sleepTimer: SleepTimerState = SleepTimerState(),
-    val activeRandomVisualizerStyle: VisualizerStyle? = null
+    val activeRandomVisualizerStyle: VisualizerStyle? = null,
+    val favoriteTrackIds: Set<String> = emptySet()
 ) {
     val currentTrack: MusicTrack?
         get() = queue.getOrNull(currentIndex)
+
+    fun isFavorite(trackId: String): Boolean = trackId in favoriteTrackIds
 
     /**
      * Resolves the style actually rendered on screen.
@@ -107,6 +110,7 @@ class MusicPlaybackController(
     private var mediaStoreObserver: ContentObserver? = null
     private var isUiVisible = false
     private var lastRandomStyleTrackId: String? = null
+    private val retriedSniffTrackIds = mutableSetOf<String>()
 
     private val playerListener = object : Player.Listener {
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -143,20 +147,48 @@ class MusicPlaybackController(
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            val currentState = _state.value
+            val failingTrack = currentState.currentTrack
+            val isContainerParseError =
+                error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED
+            val controller = mediaController
+            // Retry once without forcing MIME type so Media3 ExoPlayer sniffs real magic bytes
+            // (fixes WhatsApp AUD-*-WA* files whose MediaStore MIME or extension is missing/wrong).
+            if (isContainerParseError && failingTrack != null && controller != null &&
+                retriedSniffTrackIds.add(failingTrack.id)
+            ) {
+                val idx = currentState.currentIndex
+                if (idx in 0 until controller.mediaItemCount) {
+                    val mimeLessItem = toMediaItem(failingTrack, forceSniff = true)
+                    _state.update {
+                        it.copy(
+                            isBuffering = true,
+                            errorMessageEn = null,
+                            errorMessageAr = null
+                        )
+                    }
+                    controller.replaceMediaItem(idx, mimeLessItem)
+                    controller.prepare()
+                    controller.play()
+                    return
+                }
+            }
+
             val isCodecOrFormat = error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ||
                 error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES ||
                 error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
                 error.errorCode == PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED ||
                 error.errorCode == PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND
             val enMsg = if (isCodecOrFormat) {
-                "This audio format or codec isn't supported on your device (${error.errorCodeName})."
+                "This audio format or codec isn't supported on your device\n(${error.errorCodeName})"
             } else {
-                "Unable to play this audio file (${error.errorCodeName})."
+                "Unable to play this audio file\n(${error.errorCodeName})"
             }
             val arMsg = if (isCodecOrFormat) {
-                "هذا التنسيق أو الترميز الصوتي غير مدعوم على جهازك (${error.errorCodeName})."
+                "هذا التنسيق أو الترميز الصوتي غير مدعوم على جهازك\n(${error.errorCodeName})"
             } else {
-                "تعذر تشغيل هذا الملف الصوتي (${error.errorCodeName})."
+                "تعذر تشغيل هذا الملف الصوتي\n(${error.errorCodeName})"
             }
             _state.update { it.copy(isPlaying = false, isBuffering = false, errorMessageEn = enMsg, errorMessageAr = arMsg) }
             syncCaptureState()
@@ -192,6 +224,11 @@ class MusicPlaybackController(
         scope.launch {
             repository.playlistsFlow.collect { pls ->
                 _state.update { it.copy(playlists = pls) }
+            }
+        }
+        scope.launch {
+            repository.favoriteTrackIdsFlow.collect { favs ->
+                _state.update { it.copy(favoriteTrackIds = favs) }
             }
         }
         scope.launch {
@@ -393,6 +430,7 @@ class MusicPlaybackController(
     fun playTrack(track: MusicTrack, queueTracks: List<MusicTrack> = listOf(track)) {
         val normalizedQueue = if (queueTracks.isEmpty()) listOf(track) else queueTracks
         val startIdx = normalizedQueue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+        retriedSniffTrackIds.remove(track.id)
         _state.update {
             it.copy(
                 queue = normalizedQueue,
@@ -430,6 +468,7 @@ class MusicPlaybackController(
     fun playQueueIndex(index: Int) {
         val q = _state.value.queue
         if (index !in q.indices) return
+        retriedSniffTrackIds.remove(q[index].id)
         _state.update {
             it.copy(
                 currentIndex = index,
@@ -713,6 +752,21 @@ class MusicPlaybackController(
         scope.launch { repository.removeTrackFromPlaylist(playlistId, trackId) }
     }
 
+    fun toggleFavorite(trackId: String) {
+        if (trackId.isBlank()) return
+        _state.update { s ->
+            val nextFavs = if (trackId in s.favoriteTrackIds) {
+                s.favoriteTrackIds - trackId
+            } else {
+                s.favoriteTrackIds + trackId
+            }
+            s.copy(favoriteTrackIds = nextFavs)
+        }
+        scope.launch {
+            repository.toggleFavoriteTrack(trackId)
+        }
+    }
+
     fun releaseController() {
         stopProgressPolling()
         stopSleepTicker()
@@ -726,7 +780,7 @@ class MusicPlaybackController(
         mediaController = null
     }
 
-    private fun toMediaItem(track: MusicTrack): MediaItem {
+    internal fun toMediaItem(track: MusicTrack, forceSniff: Boolean = false): MediaItem {
         val extras = Bundle().apply {
             putString("vidox_track_id", track.id)
         }
@@ -736,17 +790,46 @@ class MusicPlaybackController(
             .setAlbumTitle(track.album.takeIf { it.isNotBlank() })
             .setExtras(extras)
             .build()
-        return MediaItem.Builder()
+        val builder = MediaItem.Builder()
             .setMediaId(track.id)
             .setUri(Uri.parse(track.uri))
-            .setMimeType(track.mimeType)
             .setMediaMetadata(meta)
-            .build()
+        val mime = track.mimeType?.trim()?.takeIf { it.isNotEmpty() }
+        if (!forceSniff && mime != null && !shouldOmitMimeTypeForSniff(track)) {
+            builder.setMimeType(mime)
+        }
+        return builder.build()
     }
 
     private fun MusicRepeatMode.toMedia3RepeatMode(): Int = when (this) {
         MusicRepeatMode.OFF -> Player.REPEAT_MODE_OFF
         MusicRepeatMode.ALL -> Player.REPEAT_MODE_ALL
         MusicRepeatMode.ONE -> Player.REPEAT_MODE_ONE
+    }
+
+    companion object {
+        private val WHATSAPP_AUDIO_REGEX = Regex("^(AUD|PTT)-\\d{8}-WA\\d+", RegexOption.IGNORE_CASE)
+
+        /**
+         * Returns true when a track's MIME type should be omitted so Media3 ExoPlayer sniffs
+         * actual container magic bytes instead of failing with ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED.
+         * Targets WhatsApp audio files, blank/generic MIMEs, and local files without clear extensions.
+         */
+        internal fun shouldOmitMimeTypeForSniff(track: MusicTrack): Boolean {
+            val mime = track.mimeType?.trim()?.lowercase().orEmpty()
+            if (mime.isEmpty() || mime == "audio/*" || mime == "*/*" || mime == "application/octet-stream") {
+                return true
+            }
+            val isLocalUri = track.uri.startsWith("content://", ignoreCase = true) ||
+                track.uri.startsWith("file://", ignoreCase = true)
+            if (!isLocalUri) return false
+
+            val title = track.title.trim()
+            if (WHATSAPP_AUDIO_REGEX.containsMatchIn(title)) return true
+            if (track.formatLabel.equals("AUDIO", ignoreCase = true)) return true
+            val hasUriExt = ExternalAudioIntentResolver.extractExtension(track.uri) != null
+            val hasTitleExt = ExternalAudioIntentResolver.extractExtension(title) != null
+            return !hasUriExt && !hasTitleExt
+        }
     }
 }

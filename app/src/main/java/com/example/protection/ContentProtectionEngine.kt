@@ -59,9 +59,13 @@ class ContentProtectionEngine(
 
     /**
      * Identifies the URL host first so adult content protection runs ONLY for:
-     * 1. X (Twitter) links (x.com, twitter.com, t.co, fxtwitter.com, vxtwitter.com, twimg.com)
-     * 2. Known adult websites matched by AdultDomainDatabase
-     * 3. Generic URL shorteners (resolved first to check whether destination is X or an adult site)
+     * 1. X (Twitter) direct links (x.com, twitter.com, fxtwitter.com, vxtwitter.com, twimg.com)
+     *    — NEVER pre-blocked by URL/handle regex; always extracted and scanned for actual
+     *    pornographic content (frames, images, OCR, audio, full text).
+     * 2. Known adult websites matched by AdultDomainDatabase (including spoofed hosts like
+     *    x.com.pornhub.com).
+     * 3. Generic URL shorteners including t.co (resolved first to check whether destination is X
+     *    or a known adult site).
      *
      * All other social media platforms (TikTok, Instagram, Facebook, YouTube, Snapchat,
      * Reddit, Threads, Pinterest, etc.) are completely excluded from adult content scanning.
@@ -74,16 +78,17 @@ class ContentProtectionEngine(
         val cleanUrl = rawUrl.trim()
         if (cleanUrl.isBlank()) return ProtectionScope.EXEMPT_NON_TARGET
 
-        // 1. Always match known adult websites first (even if spoofed with other platform labels)
-        if (domainDatabase.checkUrl(cleanUrl, syncedDomains, customDomains).matched) {
-            return ProtectionScope.ADULT_WEBSITE
-        }
-
         val host = domainDatabase.extractHost(cleanUrl) ?: return ProtectionScope.EXEMPT_NON_TARGET
 
-        // 2. X / Twitter hosts activate full content protection
-        if (X_HOSTS.any { d -> host == d || host.endsWith(".$d") }) {
+        // 1. Direct X / Twitter hosts ALWAYS go to content inspection (never pre-blocked by path/handle regex).
+        //    Spoofed domains like x.com.pornhub.com do NOT match X_DIRECT_HOSTS and fall through to step 2.
+        if (isXDirectHost(host)) {
             return ProtectionScope.X_TWITTER
+        }
+
+        // 2. Always match known adult websites (even if spoofed with other platform labels)
+        if (domainDatabase.checkUrl(cleanUrl, syncedDomains, customDomains).matched) {
+            return ProtectionScope.ADULT_WEBSITE
         }
 
         // 3. All other social media platforms are completely excluded from scanning & blocking
@@ -91,7 +96,7 @@ class ContentProtectionEngine(
             return ProtectionScope.EXEMPT_PLATFORM
         }
 
-        // 4. Generic URL shorteners must be resolved first so redirects to X or adult sites are caught
+        // 4. Generic URL shorteners (including t.co) must be resolved first so redirects to X or adult sites are caught
         if (domainDatabase.isUrlShortener(cleanUrl)) {
             return ProtectionScope.SHORTENER_NEEDS_RESOLUTION
         }
@@ -123,14 +128,19 @@ class ContentProtectionEngine(
             syncedDomains = preferences.syncedBlockedDomains,
             customDomains = preferences.customBlockedDomains
         )
-        if (scope == ProtectionScope.EXEMPT_PLATFORM || scope == ProtectionScope.EXEMPT_NON_TARGET) {
+        if (scope == ProtectionScope.EXEMPT_PLATFORM ||
+            scope == ProtectionScope.EXEMPT_NON_TARGET ||
+            scope == ProtectionScope.X_TWITTER
+        ) {
+            // Direct X (Twitter) links are intentionally NOT pre-blocked before content inspection.
+            // Protection on X applies strictly after extracting and scanning the actual content for pornography.
             return UrlSafetyInspector.InspectionResult.Clean(
                 initialUrl = rawUrl.trim(),
                 finalUrl = rawUrl.trim(),
                 redirectChain = listOf(rawUrl.trim())
             )
         }
-        // Content protection is enforced strictly for X (Twitter), adult websites, and generic shorteners
+        // Known adult websites and URL shorteners (including t.co) are inspected/resolved before extraction
         return urlInspector.inspectAndResolve(
             rawUrl = rawUrl,
             blockAdultWebsites = true,
@@ -161,8 +171,10 @@ class ContentProtectionEngine(
             .filter { it.isNotBlank() }
             .distinct()
 
-        val anyFormatIsAdultSite = urlsToVerify.any {
-            domainDatabase.checkUrl(it, preferences.syncedBlockedDomains, preferences.customBlockedDomains).matched
+        val anyFormatIsAdultSite = urlsToVerify.any { url ->
+            val h = domainDatabase.extractHost(url)
+            (h == null || !isXDirectHost(h)) &&
+                domainDatabase.checkUrl(url, preferences.syncedBlockedDomains, preferences.customBlockedDomains).matched
         }
         val anyFormatIsX = urlsToVerify.any {
             classifyProtectionScope(it, preferences.syncedBlockedDomains, preferences.customBlockedDomains) == ProtectionScope.X_TWITTER
@@ -637,9 +649,15 @@ class ContentProtectionEngine(
         primarySourceUrl: String,
         onPrimaryResolved: (String) -> Unit
     ): ProtectionReport? = coroutineScope {
-        if (urls.isEmpty()) return@coroutineScope null
+        // Direct X / Twitter URLs are verified via content inspection, NOT URL/handle regex.
+        // Only check non-X URLs (external format hosts, adult domains, and shorteners including t.co).
+        val urlsToInspect = urls.filter { candidate ->
+            val host = domainDatabase.extractHost(candidate)
+            host == null || !isXDirectHost(host)
+        }
+        if (urlsToInspect.isEmpty()) return@coroutineScope null
         val channel = Channel<Pair<String, UrlSafetyInspector.InspectionResult>>(capacity = Channel.UNLIMITED)
-        val jobs = urls.map { urlCandidate ->
+        val jobs = urlsToInspect.map { urlCandidate ->
             launch {
                 val res = urlInspector.inspectAndResolve(
                     rawUrl = urlCandidate,
@@ -651,7 +669,7 @@ class ContentProtectionEngine(
             }
         }
         var blockedReport: ProtectionReport? = null
-        repeat(urls.size) {
+        repeat(urlsToInspect.size) {
             val (candidate, urlRes) = channel.receive()
             when (urlRes) {
                 is UrlSafetyInspector.InspectionResult.BlockedAdultUrl -> {
@@ -729,9 +747,13 @@ class ContentProtectionEngine(
         )
     }
 
+    private fun isXDirectHost(host: String): Boolean {
+        return X_DIRECT_HOSTS.any { d -> host == d || host.endsWith(".$d") }
+    }
+
     companion object {
-        private val X_HOSTS = setOf(
-            "x.com", "twitter.com", "t.co", "fxtwitter.com", "vxtwitter.com", "twimg.com"
+        private val X_DIRECT_HOSTS = setOf(
+            "x.com", "twitter.com", "fxtwitter.com", "vxtwitter.com", "twimg.com"
         )
 
         private val EXEMPT_SOCIAL_HOSTS = setOf(

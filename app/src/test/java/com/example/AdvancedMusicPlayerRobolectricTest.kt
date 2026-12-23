@@ -1111,4 +1111,143 @@ class AdvancedMusicPlayerRobolectricTest {
         val decoded = MusicLibraryRepository.decodeSettings(encoded)
         assertEquals(VisualizerStyle.RADIAL_TIMER_RING, decoded.visualizerStyle)
     }
+
+    @Test
+    fun whatsappAudio_omitsForcedMimeTypeForContainerSniffing() {
+        val whatsappTrack = MusicTrack(
+            id = "ms_wa_15",
+            uri = "content://media/external/audio/media/5015",
+            title = "AUD-20240916-WA0015",
+            album = "اغاني حمدان",
+            mimeType = "audio/mpeg",
+            formatLabel = "MP3"
+        )
+        assertTrue(MusicPlaybackController.shouldOmitMimeTypeForSniff(whatsappTrack))
+
+        val genericMimeTrack = MusicTrack(
+            id = "ms_generic",
+            uri = "content://media/external/audio/media/6001",
+            title = "Voice Note",
+            mimeType = "application/octet-stream",
+            formatLabel = "AUDIO"
+        )
+        assertTrue(MusicPlaybackController.shouldOmitMimeTypeForSniff(genericMimeTrack))
+
+        val pttTrack = MusicTrack(
+            id = "ms_ptt",
+            uri = "content://media/external/audio/media/6002",
+            title = "PTT-20250101-WA0002",
+            mimeType = "audio/ogg",
+            formatLabel = "OGG"
+        )
+        assertTrue(MusicPlaybackController.shouldOmitMimeTypeForSniff(pttTrack))
+
+        val normalMp3 = MusicTrack(
+            id = "ms_ok",
+            uri = "content://media/external/audio/media/7001/song.mp3",
+            title = "Normal Song.mp3",
+            mimeType = "audio/mpeg",
+            formatLabel = "MP3"
+        )
+        assertFalse(MusicPlaybackController.shouldOmitMimeTypeForSniff(normalMp3))
+
+        val app = ApplicationProvider.getApplicationContext<SafiApplication>()
+        val controller = MusicPlaybackController(
+            context = app,
+            repository = app.musicLibraryRepository,
+            audioEngine = MusicAudioEngine(),
+            sleepTimerManager = MusicSleepTimerManager(app, isTestMode = true)
+        )
+        try {
+            val waItem = controller.toMediaItem(whatsappTrack)
+            assertNull(
+                "WhatsApp audio MediaItem must omit forced MIME type so ExoPlayer sniffs real headers",
+                waItem.localConfiguration?.mimeType
+            )
+            val forcedSniffItem = controller.toMediaItem(normalMp3, forceSniff = true)
+            assertNull(forcedSniffItem.localConfiguration?.mimeType)
+            val normalItem = controller.toMediaItem(normalMp3, forceSniff = false)
+            assertEquals("audio/mpeg", normalItem.localConfiguration?.mimeType)
+        } finally {
+            controller.releaseController()
+        }
+    }
+
+    @Test
+    fun favorites_togglesOnNowPlayingLibraryAndPlaylistsCardAndLightModeRingRenders() {
+        val toggledIds = mutableListOf<String>()
+        var playedTracks: List<MusicTrack> = emptyList()
+        val favTrack = MusicTrack(
+            id = "t_fav_1",
+            uri = "content://media/external/audio/media/101",
+            title = "AUD-20240916-WA0015",
+            artist = "",
+            album = "اغاني حمدان",
+            durationMs = 150_000L,
+            mimeType = "audio/mpeg",
+            formatLabel = "MP3"
+        )
+        val state = MusicPlayerUiState(
+            libraryTracks = listOf(favTrack),
+            queue = listOf(favTrack),
+            currentIndex = 0,
+            durationMs = 150_000L,
+            settings = MusicAudioSettings(visualizerStyle = VisualizerStyle.RADIAL_TIMER_RING),
+            hasAudioPermission = true,
+            favoriteTrackIds = setOf("t_fav_1")
+        )
+        composeRule.setContent {
+            SafiTheme(themeMode = AppThemeMode.LIGHT, language = AppLanguage.ARABIC) {
+                MusicPlayerScreen(
+                    state = state,
+                    spectrum = SpectrumSnapshot(bands = FloatArray(32) { 0.4f }, bassEnergy = 0.5f),
+                    repository = null,
+                    initialTab = MusicScreenTab.NOW_PLAYING,
+                    onBack = {},
+                    onVisibilityChanged = {},
+                    onAddFolderClick = {},
+                    onPickFilesClick = {},
+                    onRemoveFolder = {},
+                    onRefreshLibrary = {},
+                    onPlayTrack = { _, list -> playedTracks = list },
+                    onPlayQueueIndex = {},
+                    onAddToQueue = {},
+                    onRemoveQueueIndex = {},
+                    onMoveQueueItem = { _, _ -> },
+                    onTogglePlayPause = {},
+                    onSkipNext = {},
+                    onSkipPrevious = {},
+                    onSeekTo = {},
+                    onToggleShuffle = {},
+                    onCycleRepeat = {},
+                    onSettingsChange = {},
+                    onPresetSelected = {},
+                    onBandGainChange = { _, _ -> },
+                    onResetAudioControls = {},
+                    onCreatePlaylist = {},
+                    onRenamePlaylist = { _, _ -> },
+                    onDeletePlaylist = {},
+                    onAddTrackToPlaylist = { _, _ -> },
+                    onDismissError = {},
+                    onToggleFavorite = { toggledIds.add(it) }
+                )
+            }
+        }
+
+        // Now Playing displays dark radial ring & Favorite ♡ button
+        composeRule.onNodeWithTag("music_visualizer_container").assertIsDisplayed()
+        composeRule.onNodeWithTag("radial_timer_counter", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("music_now_playing_favorite_button").performClick()
+        assertEquals(listOf("t_fav_1"), toggledIds)
+
+        // Library row displays Favorite ♡ button
+        composeRule.onNodeWithTag("music_tab_LIBRARY").performClick()
+        composeRule.onNodeWithTag("music_favorite_toggle_t_fav_1").performClick()
+        assertEquals(listOf("t_fav_1", "t_fav_1"), toggledIds)
+
+        // Playlists tab displays built-in Favorites card with count and plays favorites
+        composeRule.onNodeWithTag("music_tab_PLAYLISTS").performClick()
+        composeRule.onNodeWithTag("music_favorites_playlist_card").assertIsDisplayed().performClick()
+        assertEquals(listOf("t_fav_1"), playedTracks.map { it.id })
+    }
 }

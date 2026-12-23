@@ -1127,6 +1127,30 @@ class MainViewModel(
         )
     }
 
+    /**
+     * Dismisses all app-level transient overlays when navigating to a different destination,
+     * preserving active downloads, library records, and optional PiP/newly-requested extraction UI.
+     */
+    fun dismissTransientOverlaysForNavigation(
+        preservePreview: Boolean = false,
+        preserveExtractionPopup: Boolean = false
+    ) {
+        controls.update { ctrl ->
+            ctrl.copy(
+                isUnsupportedPlatformNoticeVisible = false,
+                duplicatePrompt = null,
+                isExtractionPopupVisible = if (preserveExtractionPopup) {
+                    ctrl.isExtractionPopupVisible
+                } else {
+                    false
+                },
+                previewTarget = if (preservePreview) ctrl.previewTarget else null,
+                previewPlaylist = if (preservePreview) ctrl.previewPlaylist else emptyList(),
+                previewIndex = if (preservePreview) ctrl.previewIndex else -1
+            )
+        }
+    }
+
     fun showSnackbarMessage(msg: String) = showMsg(msg)
 
     fun savePlaybackPosition(recordId: Long, positionMs: Long) {

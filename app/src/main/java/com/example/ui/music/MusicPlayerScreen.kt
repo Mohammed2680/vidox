@@ -63,6 +63,7 @@ import com.example.player.music.SpectrumSnapshot
 import com.example.player.music.VisualizerSelectionMode
 import com.example.player.music.VisualizerStyle
 import com.example.ui.i18n.LocalAppStrings
+import com.example.ui.navigation.RegisterTransientDismissHandler
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.VidoxIcons
 import com.example.ui.theme.VidoxTokens
@@ -126,6 +127,7 @@ fun MusicPlayerScreen(
             )
         )
     },
+    onToggleFavorite: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val isArabic = LocalAppStrings.current.isArabic
@@ -135,6 +137,12 @@ fun MusicPlayerScreen(
     var controlsSheetTab by remember { mutableStateOf(MusicControlTab.EQUALIZER) }
     var showSleepTimerSheet by remember { mutableStateOf(false) }
     var playlistPickerTarget by remember { mutableStateOf<MusicTrack?>(null) }
+
+    RegisterTransientDismissHandler {
+        showControlsSheet = false
+        showSleepTimerSheet = false
+        playlistPickerTarget = null
+    }
 
     DisposableEffect(Unit) {
         onVisibilityChanged(true)
@@ -349,7 +357,8 @@ fun MusicPlayerScreen(
                         onSkipPrevious = onSkipPrevious,
                         onSeekTo = onSeekTo,
                         onToggleShuffle = onToggleShuffle,
-                        onCycleRepeat = onCycleRepeat
+                        onCycleRepeat = onCycleRepeat,
+                        onToggleFavorite = onToggleFavorite
                     )
                     MusicScreenTab.LIBRARY -> MusicLibraryTabContent(
                         state = state,
@@ -368,7 +377,8 @@ fun MusicPlayerScreen(
                             activeTab = MusicScreenTab.NOW_PLAYING
                         },
                         onAddToQueue = onAddToQueue,
-                        onRequestAddToPlaylist = { playlistPickerTarget = it }
+                        onRequestAddToPlaylist = { playlistPickerTarget = it },
+                        onToggleFavorite = onToggleFavorite
                     )
                     MusicScreenTab.PLAYLISTS -> MusicPlaylistsTabContent(
                         state = state,
@@ -487,10 +497,12 @@ private fun NowPlayingContent(
     onSkipPrevious: () -> Unit,
     onSeekTo: (Long) -> Unit,
     onToggleShuffle: () -> Unit,
-    onCycleRepeat: () -> Unit
+    onCycleRepeat: () -> Unit,
+    onToggleFavorite: (String) -> Unit
 ) {
     val isArabic = LocalAppStrings.current.isArabic
     val track = state.currentTrack
+    val isFavorite = track != null && state.isFavorite(track.id)
     val totalMs = state.durationMs.coerceAtLeast(track?.durationMs ?: 0L)
     val safePos = state.positionMs.coerceIn(0L, totalMs.coerceAtLeast(1L))
     val remainingMs = (totalMs - safePos).coerceAtLeast(0L)
@@ -508,9 +520,35 @@ private fun NowPlayingContent(
     ) {
         // Large Real-Time FFT Audio Spectrum Visualizer — COMPLETE replacement for the album art square.
         // No album artwork is shown beside, behind, above, or below this hero element.
+        val isRadialRing = state.effectiveVisualizerStyle == VisualizerStyle.RADIAL_TIMER_RING
+        val heroBgColor = if (isRadialRing) Color(0xFF070712) else MaterialTheme.colorScheme.surfaceContainerLowest
+        val heroGradientColors = if (isRadialRing) {
+            listOf(
+                Color(0xFF0D0D20),
+                Color(0xFF070712),
+                Color(0xFF04040A)
+            )
+        } else {
+            listOf(
+                MaterialTheme.colorScheme.surfaceContainerLowest,
+                MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.55f),
+                Color.Black.copy(alpha = 0.30f)
+            )
+        }
+        val badgeBgColor = if (isRadialRing) {
+            Color(0xA614142B)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
+        }
+        val badgeTextColor = if (isRadialRing) {
+            Color(0xFFE6EAFF)
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        }
+
         Surface(
             shape = RoundedCornerShape(26.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLowest,
+            color = heroBgColor,
             border = BorderStroke(
                 1.dp,
                 Brush.linearGradient(
@@ -530,15 +568,7 @@ private fun NowPlayingContent(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                MaterialTheme.colorScheme.surfaceContainerLowest,
-                                MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.55f),
-                                Color.Black.copy(alpha = 0.30f)
-                            )
-                        )
-                    )
+                    .background(Brush.verticalGradient(colors = heroGradientColors))
                     .padding(horizontal = 14.dp, vertical = 14.dp)
             ) {
                 AudioSpectrumVisualizer(
@@ -557,7 +587,7 @@ private fun NowPlayingContent(
                     state.settings.visualizerSelectionMode == VisualizerSelectionMode.RANDOM_AUTO
                 Surface(
                     shape = RoundedCornerShape(999.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
+                    color = badgeBgColor,
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .testTag("music_visualizer_style_badge")
@@ -570,43 +600,64 @@ private fun NowPlayingContent(
                             }
                         },
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = badgeTextColor,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
                     )
                 }
             }
         }
 
-        // Track Title / Artist ("فنان غير معروف" when missing) / Duration
-        Column(
+        // Track Title / Artist ("فنان غير معروف" when missing) + Favorite ♡ toggle (balanced so title stays centered)
+        Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = track?.title ?: (if (isArabic) "اختر مقطعاً صوتياً للتشغيل" else "Select an audio track to play"),
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.testTag("music_now_playing_title")
-            )
-            Text(
-                text = when {
-                    track == null -> if (isArabic) "افتح المكتبة لعرض موسيقى الجهاز" else "Open Library to browse device music"
-                    track.artist.isNotBlank() && track.album.isNotBlank() -> "${track.artist} • ${track.album}"
-                    track.artist.isNotBlank() -> track.artist
-                    track.album.isNotBlank() -> "${if (isArabic) "فنان غير معروف" else "Unknown artist"} • ${track.album}"
-                    else -> if (isArabic) "فنان غير معروف" else "Unknown artist"
-                },
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.testTag("music_now_playing_artist")
-            )
+            Spacer(modifier = Modifier.size(48.dp))
+            Column(
+                modifier = Modifier.weight(1f),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    text = track?.title ?: (if (isArabic) "اختر مقطعاً صوتياً للتشغيل" else "Select an audio track to play"),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.testTag("music_now_playing_title")
+                )
+                Text(
+                    text = when {
+                        track == null -> if (isArabic) "افتح المكتبة لعرض موسيقى الجهاز" else "Open Library to browse device music"
+                        track.artist.isNotBlank() && track.album.isNotBlank() -> "${track.artist} • ${track.album}"
+                        track.artist.isNotBlank() -> track.artist
+                        track.album.isNotBlank() -> "${if (isArabic) "فنان غير معروف" else "Unknown artist"} • ${track.album}"
+                        else -> if (isArabic) "فنان غير معروف" else "Unknown artist"
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.testTag("music_now_playing_artist")
+                )
+            }
+            IconButton(
+                onClick = { track?.let { onToggleFavorite(it.id) } },
+                enabled = track != null,
+                modifier = Modifier.testTag("music_now_playing_favorite_button")
+            ) {
+                Icon(
+                    imageVector = if (isFavorite) VidoxIcons.FavoriteFilled else VidoxIcons.FavoriteOutline,
+                    contentDescription = if (isFavorite) {
+                        if (isArabic) "إزالة من المفضلة" else "Remove from favorites"
+                    } else {
+                        if (isArabic) "إضافة إلى المفضلة" else "Add to favorites"
+                    },
+                    tint = if (isFavorite) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
 
         // Seekbar + Elapsed / Total Duration / Remaining

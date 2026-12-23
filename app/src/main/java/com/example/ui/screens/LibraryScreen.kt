@@ -77,6 +77,7 @@ import com.example.ui.components.formatFileSize
 import com.example.ui.components.shareDownloadedMedia
 import com.example.ui.components.shareMultipleMedia
 import com.example.ui.i18n.LocalAppStrings
+import com.example.ui.navigation.RegisterTransientDismissHandler
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.VidoxIcons
 import com.example.ui.theme.VidoxTokens
@@ -121,6 +122,14 @@ fun LibraryScreen(
     var renameTarget by remember { mutableStateOf<DownloadRecordEntity?>(null) }
     var showMoveSelectedFolderDialog by remember { mutableStateOf(false) }
     var showDeleteForeverConfirm by remember { mutableStateOf(false) }
+
+    RegisterTransientDismissHandler {
+        sortMenuExpanded = false
+        detailsTarget = null
+        renameTarget = null
+        showMoveSelectedFolderDialog = false
+        showDeleteForeverConfirm = false
+    }
 
     val vaultLocked = uiState.libraryCategory == LibraryCategory.PRIVATE_VAULT && !uiState.isVaultUnlocked
 

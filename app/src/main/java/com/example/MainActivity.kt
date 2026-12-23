@@ -57,6 +57,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
@@ -106,6 +107,8 @@ import com.example.ui.components.StorageManagerDialog
 import com.example.ui.components.VaultPinDialog
 import com.example.ui.components.VideoPreviewDialog
 import com.example.ui.i18n.LocalAppStrings
+import com.example.ui.navigation.ProvideTransientUiController
+import com.example.ui.navigation.TransientUiController
 import com.example.ui.music.MusicMiniPlayerBar
 import com.example.ui.music.MusicPlayerScreen
 import com.example.ui.music.MusicScreenTab
@@ -397,17 +400,23 @@ private fun SafiMainApp(
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: SafiRoute.HOME.route
+    val transientUiController = remember { TransientUiController() }
+    val latestIsInPipMode by rememberUpdatedState(isInPipMode)
     val snackbarHostState = remember { SnackbarHostState() }
     val whatsAppState by whatsAppViewModel.state.collectAsStateWithLifecycle()
     val musicState by musicController.state.collectAsStateWithLifecycle()
     val musicSpectrum by musicController.spectrum.collectAsStateWithLifecycle()
     val updateState by updateManager.state.collectAsStateWithLifecycle()
 
+    fun navigateToSubRoute(route: String) {
+        navController.navigate(route) {
+            launchSingleTop = true
+        }
+    }
+
     LaunchedEffect(openMusicRequest) {
         if (openMusicRequest) {
-            navController.navigate(ROUTE_MUSIC_PLAYER) {
-                launchSingleTop = true
-            }
+            navigateToSubRoute(ROUTE_MUSIC_PLAYER)
             onMusicRequestConsumed()
         }
     }
@@ -440,6 +449,26 @@ private fun SafiMainApp(
     var pinErrorText by remember { mutableStateOf<String?>(null) }
     var pendingWhatsAppSource by remember { mutableStateOf<WhatsAppSource?>(null) }
     var knownCompletedIds by remember { mutableStateOf<Set<Long>?>(null) }
+
+    // Centralized automatic dismissal of transient UI overlays whenever the destination changes.
+    // Preserves ongoing music playback, active downloads, and active PiP video preview.
+    LaunchedEffect(currentRoute) {
+        val previousRoute = transientUiController.activeRoute.value
+        val routeChanged = transientUiController.onDestinationChanged(currentRoute)
+        if (routeChanged) {
+            showStorageDialog = false
+            showPinDialog = false
+            pinErrorText = null
+            if (previousRoute == ROUTE_WHATSAPP_STATUSES) {
+                whatsAppViewModel.clearSelection()
+            }
+            val preserveExtraction = transientUiController.consumePreserveExtractionPopup(currentRoute)
+            viewModel.dismissTransientOverlaysForNavigation(
+                preservePreview = latestIsInPipMode,
+                preserveExtractionPopup = preserveExtraction
+            )
+        }
+    }
 
     val updateFlowLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult()
@@ -578,14 +607,15 @@ private fun SafiMainApp(
                 duration = if (hasClipboardLink) SnackbarDuration.Long else SnackbarDuration.Short
             )
             if (result == SnackbarResult.ActionPerformed && hasClipboardLink) {
-                viewModel.acceptDetectedClipboardLink()
                 if (currentRoute != SafiRoute.HOME.route) {
+                    transientUiController.preserveExtractionPopupForRoute(SafiRoute.HOME.route)
                     navController.navigate(SafiRoute.HOME.route) {
                         popUpTo(navController.graph.findStartDestination().id) { saveState = true }
                         launchSingleTop = true
                         restoreState = true
                     }
                 }
+                viewModel.acceptDetectedClipboardLink()
             }
             viewModel.consumeSnackbar()
         }
@@ -634,42 +664,41 @@ private fun SafiMainApp(
         }
     }
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val useRail = maxWidth >= 600.dp
+    ProvideTransientUiController(transientUiController) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val useRail = maxWidth >= 600.dp
 
-        Scaffold(
-            modifier = Modifier.fillMaxSize(),
-            containerColor = MaterialTheme.colorScheme.background,
-            contentWindowInsets = WindowInsets.safeDrawing,
-            snackbarHost = {
-                SnackbarHost(hostState = snackbarHostState) { data ->
-                    Snackbar(
-                        snackbarData = data,
-                        shape = RoundedCornerShape(VidoxTokens.RadiusControl),
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                        contentColor = MaterialTheme.colorScheme.onSurface,
-                        actionColor = MaterialTheme.colorScheme.primary
-                    )
-                }
-            },
-            bottomBar = {
-                if (!useRail && !isInPipMode) {
-                    Column {
-                        if (musicState.currentTrack != null && currentRoute != ROUTE_MUSIC_PLAYER) {
-                            MusicMiniPlayerBar(
-                                state = musicState,
-                                repository = musicRepository,
-                                onOpenPlayer = {
-                                    navController.navigate(ROUTE_MUSIC_PLAYER) {
-                                        launchSingleTop = true
-                                    }
-                                },
-                                onTogglePlayPause = musicController::togglePlayPause,
-                                onSkipNext = musicController::skipNext,
-                                onClose = musicController::stopAndClear,
-                                spectrum = musicSpectrum
-                            )
-                        }
+            Scaffold(
+                modifier = Modifier.fillMaxSize(),
+                containerColor = MaterialTheme.colorScheme.background,
+                contentWindowInsets = WindowInsets.safeDrawing,
+                snackbarHost = {
+                    SnackbarHost(hostState = snackbarHostState) { data ->
+                        Snackbar(
+                            snackbarData = data,
+                            shape = RoundedCornerShape(VidoxTokens.RadiusControl),
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                            actionColor = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                },
+                bottomBar = {
+                    if (!useRail && !isInPipMode) {
+                        Column {
+                            if (musicState.currentTrack != null && currentRoute != ROUTE_MUSIC_PLAYER) {
+                                MusicMiniPlayerBar(
+                                    state = musicState,
+                                    repository = musicRepository,
+                                    onOpenPlayer = {
+                                        navigateToSubRoute(ROUTE_MUSIC_PLAYER)
+                                    },
+                                    onTogglePlayPause = musicController::togglePlayPause,
+                                    onSkipNext = musicController::skipNext,
+                                    onClose = musicController::stopAndClear,
+                                    spectrum = musicSpectrum
+                                )
+                            }
                         HorizontalDivider(
                             thickness = VidoxTokens.HairlineBorder,
                             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)
@@ -829,16 +858,12 @@ private fun SafiMainApp(
                             onGoHome = { navigateTo(SafiRoute.HOME.route) },
                             onOpenWhatsAppStatuses = {
                                 whatsAppViewModel.refresh()
-                                navController.navigate(ROUTE_WHATSAPP_STATUSES) {
-                                    launchSingleTop = true
-                                }
+                                navigateToSubRoute(ROUTE_WHATSAPP_STATUSES)
                             },
                             onOpenMusicPlayer = {
                                 musicController.syncAudioPermissionState()
                                 musicController.refreshLibrary()
-                                navController.navigate(ROUTE_MUSIC_PLAYER) {
-                                    launchSingleTop = true
-                                }
+                                navigateToSubRoute(ROUTE_MUSIC_PLAYER)
                             },
                             onPlayRecordWithPlaylist = viewModel::openPreviewWithPlaylist
                         )
@@ -896,7 +921,8 @@ private fun SafiMainApp(
                             onCancelSleepTimer = musicController::cancelSleepTimer,
                             onClearSleepTimerNotice = musicController::clearSleepTimerNotice,
                             onVisualizerModeChange = musicController::setVisualizerSelectionMode,
-                            onSelectManualVisualizerStyle = musicController::selectManualVisualizerStyle
+                            onSelectManualVisualizerStyle = musicController::selectManualVisualizerStyle,
+                            onToggleFavorite = musicController::toggleFavorite
                         )
                     }
 
@@ -977,8 +1003,9 @@ private fun SafiMainApp(
                             onClearHistory = viewModel::clearLibraryHistory,
                             linkHistory = uiState.linkHistory,
                             onReExtractLink = { url ->
-                                viewModel.reExtractUrl(url)
+                                transientUiController.preserveExtractionPopupForRoute(SafiRoute.HOME.route)
                                 navigateTo(SafiRoute.HOME.route)
+                                viewModel.reExtractUrl(url)
                             },
                             onDeleteLinkHistoryItem = viewModel::deleteLinkHistory,
                             onClearLinkHistory = viewModel::clearLinkHistory,
@@ -996,9 +1023,7 @@ private fun SafiMainApp(
                             onDownloadFolderSelected = viewModel::setDownloadTreeFolder,
                             onResetDownloadFolder = viewModel::resetDownloadFolder,
                             onOpenAboutVidox = {
-                                navController.navigate(ROUTE_ABOUT_VIDOX) {
-                                    launchSingleTop = true
-                                }
+                                navigateToSubRoute(ROUTE_ABOUT_VIDOX)
                             }
                         )
                     }
@@ -1007,9 +1032,7 @@ private fun SafiMainApp(
                         AboutVidoxScreen(
                             onBack = { navController.popBackStack() },
                             onOpenPrivacyPolicy = {
-                                navController.navigate(ROUTE_PRIVACY_POLICY) {
-                                    launchSingleTop = true
-                                }
+                                navigateToSubRoute(ROUTE_PRIVACY_POLICY)
                             }
                         )
                     }
@@ -1021,6 +1044,7 @@ private fun SafiMainApp(
                     }
                 }
             }
+        }
         }
     }
 
@@ -1107,6 +1131,7 @@ private fun SafiMainApp(
             records = uiState.records,
             availableStorageBytes = uiState.availableStorageBytes,
             onFilterLargeFiles = {
+                showStorageDialog = false
                 viewModel.onLibraryCategoryChange(LibraryCategory.ALL)
                 viewModel.toggleLibraryLargeFilesFilter()
                 navigateTo(SafiRoute.LIBRARY.route)

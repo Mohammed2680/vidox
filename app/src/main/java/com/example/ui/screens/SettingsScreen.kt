@@ -81,6 +81,7 @@ import com.example.data.local.UserPreferences
 import com.example.data.network.DownloadStorageHelper
 import com.example.ui.components.VidoxIconBadge
 import com.example.ui.i18n.LocalAppStrings
+import com.example.ui.navigation.RegisterTransientDismissHandler
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.VidoxIcons
 import com.example.ui.theme.VidoxTokens
@@ -138,6 +139,11 @@ fun SettingsScreen(
     var showClearDialog by remember { mutableStateOf(false) }
     var showClearLinkHistoryDialog by remember { mutableStateOf(false) }
     var copiedHistoryId by remember { mutableStateOf<Long?>(null) }
+
+    RegisterTransientDismissHandler {
+        showClearDialog = false
+        showClearLinkHistoryDialog = false
+    }
 
     LaunchedEffect(copiedHistoryId) {
         if (copiedHistoryId != null) {

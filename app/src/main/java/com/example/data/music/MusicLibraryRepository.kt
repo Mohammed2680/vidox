@@ -73,6 +73,7 @@ class MusicLibraryRepository(
         val FOLDER_URIS = stringSetPreferencesKey("music_saf_folder_uris")
         val SINGLE_TRACK_URIS = stringSetPreferencesKey("music_saf_track_uris")
         val PLAYLISTS = stringPreferencesKey("music_playlists_json")
+        val FAVORITE_TRACK_IDS = stringSetPreferencesKey("music_favorite_track_ids")
         val SHUFFLE = booleanPreferencesKey("music_shuffle_enabled")
         val REPEAT_MODE = stringPreferencesKey("music_repeat_mode")
     }
@@ -95,6 +96,11 @@ class MusicLibraryRepository(
     val playlistsFlow: Flow<List<MusicPlaylist>> =
         context.musicPlayerDataStore.data.map { prefs ->
             decodePlaylists(prefs[Keys.PLAYLISTS])
+        }
+
+    val favoriteTrackIdsFlow: Flow<Set<String>> =
+        context.musicPlayerDataStore.data.map { prefs ->
+            prefs[Keys.FAVORITE_TRACK_IDS].orEmpty()
         }
 
     val shuffleFlow: Flow<Boolean> =
@@ -125,6 +131,23 @@ class MusicLibraryRepository(
         context.musicPlayerDataStore.edit { prefs ->
             prefs[Keys.REPEAT_MODE] = mode.name
         }
+    }
+
+    suspend fun toggleFavoriteTrack(trackId: String): Boolean {
+        if (trackId.isBlank()) return false
+        var nowFavorite = false
+        context.musicPlayerDataStore.edit { prefs ->
+            val current = prefs[Keys.FAVORITE_TRACK_IDS].orEmpty().toMutableSet()
+            nowFavorite = if (current.contains(trackId)) {
+                current.remove(trackId)
+                false
+            } else {
+                current.add(trackId)
+                true
+            }
+            prefs[Keys.FAVORITE_TRACK_IDS] = current
+        }
+        return nowFavorite
     }
 
     suspend fun addFolderUri(treeUri: Uri): Boolean = withContext(Dispatchers.IO) {

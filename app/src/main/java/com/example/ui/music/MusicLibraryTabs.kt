@@ -50,6 +50,7 @@ import com.example.player.music.MusicPlaylist
 import com.example.player.music.MusicPlayerUiState
 import com.example.player.music.MusicTrack
 import com.example.ui.i18n.LocalAppStrings
+import com.example.ui.navigation.RegisterTransientDismissHandler
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.VidoxIcons
 import com.example.ui.theme.VidoxTokens
@@ -73,7 +74,8 @@ internal fun MusicLibraryTabContent(
     onRefresh: () -> Unit,
     onPlayTrack: (MusicTrack, List<MusicTrack>) -> Unit,
     onAddToQueue: (MusicTrack) -> Unit,
-    onRequestAddToPlaylist: (MusicTrack) -> Unit
+    onRequestAddToPlaylist: (MusicTrack) -> Unit,
+    onToggleFavorite: (String) -> Unit = {}
 ) {
     val isArabic = LocalAppStrings.current.isArabic
     val unknownArtist = if (isArabic) "فنان غير معروف" else "Unknown artist"
@@ -82,6 +84,10 @@ internal fun MusicLibraryTabContent(
 
     var sortMenuExpanded by remember { mutableStateOf(false) }
     var selectedGroupKey by remember(state.libraryGroup) { mutableStateOf<String?>(null) }
+
+    RegisterTransientDismissHandler {
+        sortMenuExpanded = false
+    }
 
     val filteredSorted = remember(state.libraryTracks, searchQuery, state.librarySort) {
         val q = searchQuery.trim()
@@ -457,10 +463,12 @@ internal fun MusicLibraryTabContent(
                     track = track,
                     isCurrent = isCurrent,
                     isPlaying = isCurrent && state.isPlaying,
+                    isFavorite = state.isFavorite(track.id),
                     repository = repository,
                     onClick = { onPlayTrack(track, shownTracks) },
                     onAddToQueue = { onAddToQueue(track) },
-                    onAddToPlaylist = { onRequestAddToPlaylist(track) }
+                    onAddToPlaylist = { onRequestAddToPlaylist(track) },
+                    onToggleFavorite = { onToggleFavorite(track.id) }
                 )
             }
         }
@@ -472,13 +480,19 @@ internal fun MusicTrackRowCard(
     track: MusicTrack,
     isCurrent: Boolean,
     isPlaying: Boolean,
+    isFavorite: Boolean = false,
     repository: MusicLibraryRepository?,
     onClick: () -> Unit,
     onAddToQueue: () -> Unit,
-    onAddToPlaylist: () -> Unit
+    onAddToPlaylist: () -> Unit,
+    onToggleFavorite: () -> Unit = {}
 ) {
     val isArabic = LocalAppStrings.current.isArabic
     var menuExpanded by remember { mutableStateOf(false) }
+
+    RegisterTransientDismissHandler {
+        menuExpanded = false
+    }
 
     Surface(
         shape = RoundedCornerShape(14.dp),
@@ -568,6 +582,21 @@ internal fun MusicTrackRowCard(
                     modifier = Modifier.size(18.dp)
                 )
             }
+            IconButton(
+                onClick = onToggleFavorite,
+                modifier = Modifier.testTag("music_favorite_toggle_${track.id}")
+            ) {
+                Icon(
+                    imageVector = if (isFavorite) VidoxIcons.FavoriteFilled else VidoxIcons.FavoriteOutline,
+                    contentDescription = if (isFavorite) {
+                        if (isArabic) "إزالة من المفضلة" else "Remove from favorites"
+                    } else {
+                        if (isArabic) "إضافة إلى المفضلة" else "Add to favorites"
+                    },
+                    tint = if (isFavorite) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
             Box {
                 IconButton(onClick = { menuExpanded = true }) {
                     Icon(
@@ -609,8 +638,17 @@ internal fun MusicPlaylistsTabContent(
     val isArabic = LocalAppStrings.current.isArabic
     var showCreateDialog by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<MusicPlaylist?>(null) }
+
+    RegisterTransientDismissHandler {
+        showCreateDialog = false
+        renameTarget = null
+    }
     val tracksById = remember(state.libraryTracks, state.queue) {
         (state.libraryTracks + state.queue).associateBy { it.id }
+    }
+
+    val favoriteTracks = remember(state.favoriteTrackIds, tracksById) {
+        state.favoriteTrackIds.mapNotNull { tracksById[it] }
     }
 
     LazyColumn(
@@ -628,6 +666,70 @@ internal fun MusicPlaylistsTabContent(
                 Icon(VidoxIcons.Add, contentDescription = null)
                 Spacer(Modifier.size(6.dp))
                 Text(if (isArabic) "إنشاء قائمة تشغيل جديدة" else "New Playlist")
+            }
+        }
+
+        // Built-in Favorites playlist card
+        item {
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(enabled = favoriteTracks.isNotEmpty()) { onPlayPlaylist(favoriteTracks) }
+                    .testTag("music_favorites_playlist_card")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .background(
+                                MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f),
+                                RoundedCornerShape(10.dp)
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = VidoxIcons.FavoriteFilled,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (isArabic) "المفضلة" else "Favorites",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = if (favoriteTracks.isEmpty()) {
+                                if (isArabic) "اضغط ♡ على أي أغنية لإضافتها هنا" else "Tap ♡ on any song to save it here"
+                            } else {
+                                if (isArabic) "${favoriteTracks.size} مقطع" else "${favoriteTracks.size} tracks"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (favoriteTracks.isNotEmpty()) {
+                        IconButton(onClick = { onPlayPlaylist(favoriteTracks) }) {
+                            Icon(
+                                imageVector = VidoxIcons.Play,
+                                contentDescription = if (isArabic) "تشغيل المفضلة" else "Play favorites",
+                                tint = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                }
             }
         }
 

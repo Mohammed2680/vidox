@@ -542,6 +542,7 @@ private fun NowPlayingContent(
                     palette = state.settings.visualizerPalette,
                     enabled = state.settings.visualizerEnabled,
                     isPlaying = state.isPlaying,
+                    config = state.settings.renderConfig(),
                     accessibilityLabel = if (isArabic) "مُحلّل الطيف الصوتي" else "Audio spectrum visualizer"
                 )
                 val activeStyle = state.effectiveVisualizerStyle

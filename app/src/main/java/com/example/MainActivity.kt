@@ -662,7 +662,8 @@ private fun SafiMainApp(
                                 },
                                 onTogglePlayPause = musicController::togglePlayPause,
                                 onSkipNext = musicController::skipNext,
-                                onClose = musicController::stopAndClear
+                                onClose = musicController::stopAndClear,
+                                spectrum = musicSpectrum
                             )
                         }
                         HorizontalDivider(

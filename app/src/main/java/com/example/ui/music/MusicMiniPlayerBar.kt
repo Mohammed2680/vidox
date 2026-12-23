@@ -25,6 +25,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.music.MusicLibraryRepository
 import com.example.player.music.MusicPlayerUiState
+import com.example.player.music.SpectrumSnapshot
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.theme.VidoxIcons
 
@@ -36,6 +37,7 @@ fun MusicMiniPlayerBar(
     onTogglePlayPause: () -> Unit,
     onSkipNext: () -> Unit,
     onClose: () -> Unit,
+    spectrum: SpectrumSnapshot = SpectrumSnapshot(),
     modifier: Modifier = Modifier
 ) {
     val track = state.currentTrack ?: return
@@ -87,6 +89,19 @@ fun MusicMiniPlayerBar(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (state.settings.visualizerEnabled) {
+                    MiniAudioVisualizer(
+                        snapshot = spectrum,
+                        isPlaying = state.isPlaying,
+                        enabled = true,
+                        palette = state.settings.visualizerPalette,
+                        performanceMode = state.settings.performanceMode,
+                        barCount = 6,
+                        width = 24.dp,
+                        height = 18.dp,
+                        accessibilityLabel = if (isArabic) "مصوّر الطيف المصغر" else "Mini audio visualizer"
                     )
                 }
                 IconButton(

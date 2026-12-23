@@ -23,6 +23,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.example.player.music.SpectrumSnapshot
 import com.example.player.music.VisualizerPalette
+import com.example.player.music.VisualizerRenderConfig
 import com.example.player.music.VisualizerStyle
 import kotlin.math.PI
 import kotlin.math.cos
@@ -32,7 +33,7 @@ import kotlin.math.sin
 
 /**
  * Pure Jetpack Compose Canvas visualizer rendering real FFT magnitudes and PCM waveforms
- * across all 20 selectable styles. Completely decoupled from audio FFT calculation.
+ * across all 61 selectable styles. Completely decoupled from audio FFT calculation.
  */
 @Composable
 fun AudioSpectrumVisualizer(
@@ -42,12 +43,13 @@ fun AudioSpectrumVisualizer(
     enabled: Boolean,
     isPlaying: Boolean,
     modifier: Modifier = Modifier,
+    config: VisualizerRenderConfig = VisualizerRenderConfig(),
     accessibilityLabel: String = "Audio spectrum visualizer"
 ) {
-    val startColor = remember(palette) { Color(palette.startColorHex) }
-    val midColor = remember(palette) { Color(palette.midColorHex) }
-    val endColor = remember(palette) { Color(palette.endColorHex) }
-    val accentColor = remember(palette) { Color(palette.accentHex) }
+    val baseStart = remember(palette) { Color(palette.startColorHex) }
+    val baseMid = remember(palette) { Color(palette.midColorHex) }
+    val baseEnd = remember(palette) { Color(palette.endColorHex) }
+    val baseAccent = remember(palette) { Color(palette.accentHex) }
     val idleTrackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
 
     Canvas(
@@ -72,21 +74,54 @@ fun AudioSpectrumVisualizer(
         val waveform = snapshot.waveform
         val hasEnergy = isPlaying && (bands.any { it > 0.008f } || waveform.any { kotlin.math.abs(it) > 0.008f })
 
+        val phase = if (config.dynamicColorEnabled && hasEnergy) {
+            (((snapshot.timestampMs / 45L) % 360L) + snapshot.bassEnergy * 42f)
+        } else 0f
+
+        val startColor = if (phase != 0f) shiftDynamicColor(baseStart, phase) else baseStart
+        val midColor = if (phase != 0f) shiftDynamicColor(baseMid, phase) else baseMid
+        val endColor = if (phase != 0f) shiftDynamicColor(baseEnd, phase) else baseEnd
+        val accentColor = if (phase != 0f) shiftDynamicColor(baseAccent, phase) else baseAccent
+        val scaledBass = (snapshot.bassEnergy * config.bassReaction).coerceIn(0f, 1.35f)
+        val scaledMid = snapshot.midEnergy.coerceIn(0f, 1f)
+        val scaledTreble = snapshot.trebleEnergy.coerceIn(0f, 1f)
+
+        drawOptionalBackgroundEffect(
+            bassEnergy = scaledBass,
+            midEnergy = scaledMid,
+            trebleEnergy = scaledTreble,
+            start = startColor,
+            mid = midColor,
+            end = endColor,
+            config = config,
+            hasEnergy = hasEnergy
+        )
+
         when (style) {
+            // --- Classic & Wave ---
             VisualizerStyle.CLASSIC_EQUALIZER -> drawClassicEqualizer(
                 bands, peaks, startColor, midColor, endColor, accentColor, hasEnergy
             )
             VisualizerStyle.GRADIENT_SPECTRUM -> drawGradientSpectrum(
                 bands, peaks, startColor, midColor, endColor, accentColor, hasEnergy
             )
-            VisualizerStyle.CIRCULAR_SPECTRUM -> drawCircularSpectrum(
-                bands, snapshot.bassEnergy, startColor, midColor, endColor, accentColor
+            VisualizerStyle.NEON_SPECTRUM -> drawNeonSpectrum(
+                bands, peaks, startColor, midColor, endColor, accentColor, hasEnergy
             )
             VisualizerStyle.WAVEFORM -> drawWaveform(
-                waveform, snapshot.bassEnergy, startColor, midColor, endColor, hasEnergy
+                waveform, scaledBass, startColor, midColor, endColor, hasEnergy
             )
-            VisualizerStyle.RADIAL_BARS -> drawRadialBars(
-                bands, snapshot.bassEnergy, startColor, midColor, endColor, accentColor
+            VisualizerStyle.OSCILLOSCOPE_PRO -> drawOscilloscopePro(
+                waveform, bands, scaledBass, startColor, midColor, endColor, accentColor, config, hasEnergy
+            )
+            VisualizerStyle.DIGITAL_OSCILLOSCOPE -> drawDigitalOscilloscope(
+                waveform, bands, startColor, midColor, endColor, accentColor, hasEnergy
+            )
+            VisualizerStyle.RAINBOW_RIBBON -> drawRainbowRibbon(
+                bands, scaledBass, config, hasEnergy
+            )
+            VisualizerStyle.INFINITY_WAVE -> drawInfinityWave(
+                bands, scaledBass, scaledMid, scaledTreble, startColor, midColor, endColor, accentColor, config, hasEnergy
             )
             VisualizerStyle.FREQUENCY_WAVES -> drawFrequencyWaves(
                 bands, startColor, midColor, endColor, accentColor, hasEnergy
@@ -94,47 +129,168 @@ fun AudioSpectrumVisualizer(
             VisualizerStyle.MIRROR_SPECTRUM -> drawMirrorSpectrum(
                 bands, startColor, midColor, endColor, accentColor, hasEnergy
             )
+            VisualizerStyle.DUAL_SPECTRUM -> drawDualSpectrum(
+                bands, startColor, midColor, endColor, accentColor, hasEnergy
+            )
+            VisualizerStyle.SMOOTH_WAVE -> drawSmoothWave(
+                waveform, bands, scaledBass, startColor, midColor, endColor, accentColor, hasEnergy
+            )
             VisualizerStyle.MINIMAL_SPECTRUM -> drawMinimalSpectrum(
                 bands, peaks, startColor, endColor, idleTrackColor, hasEnergy
             )
-            VisualizerStyle.NEON_SPECTRUM -> drawNeonSpectrum(
-                bands, peaks, startColor, midColor, endColor, accentColor, hasEnergy
+
+            // --- Circular & Geometric ---
+            VisualizerStyle.CIRCULAR_SPECTRUM -> drawCircularSpectrum(
+                bands, scaledBass, startColor, midColor, endColor, accentColor
             )
-            VisualizerStyle.EQUALIZER_3D -> drawEqualizer3D(
-                bands, peaks, startColor, midColor, endColor, accentColor, hasEnergy
+            VisualizerStyle.RADIAL_BARS -> drawRadialBars(
+                bands, scaledBass, startColor, midColor, endColor, accentColor
             )
             VisualizerStyle.CIRCULAR_WAVE -> drawCircularWave(
-                bands, waveform, snapshot.bassEnergy, startColor, midColor, endColor, accentColor, hasEnergy
+                bands, waveform, scaledBass, startColor, midColor, endColor, accentColor, hasEnergy
             )
-            VisualizerStyle.DUAL_SPECTRUM -> drawDualSpectrum(
-                bands, startColor, midColor, endColor, accentColor, hasEnergy
+            VisualizerStyle.PULSE_SPECTRUM -> drawPulseSpectrum(
+                bands, scaledBass, scaledMid, scaledTreble, startColor, midColor, endColor, accentColor, hasEnergy
+            )
+            VisualizerStyle.GALAXY_RING -> drawGalaxyRing(
+                bands, scaledBass, scaledTreble, startColor, midColor, endColor, accentColor, config, hasEnergy
+            )
+            VisualizerStyle.SONIC_RADAR -> drawSonicRadar(
+                bands, scaledBass, scaledMid, startColor, midColor, endColor, accentColor, hasEnergy
+            )
+            VisualizerStyle.HOLOGRAPHIC_RADAR -> drawHolographicRadar(
+                bands, scaledBass, scaledMid, scaledTreble, startColor, midColor, endColor, accentColor, hasEnergy
+            )
+            VisualizerStyle.SONIC_RINGS_3D -> drawSonicRings3D(
+                bands, scaledBass, scaledMid, startColor, midColor, endColor, accentColor, config, hasEnergy
+            )
+            VisualizerStyle.AUDIO_MANDALA -> drawAudioMandala(
+                bands, scaledBass, startColor, midColor, endColor, accentColor, config, hasEnergy
+            )
+            VisualizerStyle.VINYL_PULSE -> drawVinylPulse(
+                bands, scaledBass, scaledMid, startColor, midColor, endColor, accentColor, hasEnergy
+            )
+            VisualizerStyle.WATER_RIPPLE -> drawWaterRipple(
+                bands, scaledBass, scaledMid, scaledTreble, startColor, midColor, endColor, config, hasEnergy
+            )
+            VisualizerStyle.GEOMETRY_BEATS -> drawGeometryBeats(
+                bands, scaledBass, scaledMid, scaledTreble, startColor, midColor, endColor, accentColor, hasEnergy
+            )
+            VisualizerStyle.REACTOR_CORE -> drawReactorCore(
+                bands, scaledBass, scaledMid, scaledTreble, startColor, midColor, endColor, accentColor, config, hasEnergy
+            )
+
+            // --- 3D ---
+            VisualizerStyle.EQUALIZER_3D -> drawEqualizer3D(
+                bands, peaks, startColor, midColor, endColor, accentColor, hasEnergy
             )
             VisualizerStyle.MOUNTAIN_SPECTRUM -> drawMountainSpectrum(
                 bands, startColor, midColor, endColor, accentColor, hasEnergy
             )
-            VisualizerStyle.PARTICLE_SPECTRUM -> drawParticleSpectrum(
+            VisualizerStyle.TUNNEL_SPECTRUM -> drawTunnelSpectrum(
+                bands, scaledBass, scaledMid, scaledTreble, startColor, midColor, endColor, accentColor, hasEnergy
+            )
+            VisualizerStyle.HOLOGRAM_SPECTRUM -> drawHologramSpectrum(
+                bands, peaks, startColor, midColor, endColor, accentColor, config, hasEnergy
+            )
+            VisualizerStyle.AUDIO_LANDSCAPE_3D -> drawAudioLandscape3D(
+                bands, scaledBass, startColor, midColor, endColor, accentColor, config, hasEnergy
+            )
+            VisualizerStyle.FLOATING_3D_BARS -> drawFloating3DBars(
+                bands, startColor, midColor, endColor, accentColor, config, hasEnergy
+            )
+            VisualizerStyle.CUBES_3D -> drawCubes3D(
+                bands, startColor, midColor, endColor, accentColor, hasEnergy
+            )
+            VisualizerStyle.LASER_GRID -> drawLaserGrid(
+                bands, scaledBass, startColor, midColor, endColor, accentColor, hasEnergy
+            )
+            VisualizerStyle.CYBER_TUNNEL -> drawCyberTunnel(
+                bands, scaledBass, scaledMid, startColor, midColor, endColor, accentColor, config, hasEnergy
+            )
+            VisualizerStyle.INFINITY_TUNNEL -> drawInfinityTunnel(
+                bands, scaledBass, scaledTreble, startColor, midColor, endColor, accentColor, config, hasEnergy
+            )
+
+            // --- Futuristic & Tech ---
+            VisualizerStyle.LED_MATRIX -> drawLedMatrix(
                 bands, peaks, startColor, midColor, endColor, accentColor, hasEnergy
             )
-            VisualizerStyle.TUNNEL_SPECTRUM -> drawTunnelSpectrum(
-                bands, snapshot.bassEnergy, snapshot.midEnergy, snapshot.trebleEnergy,
-                startColor, midColor, endColor, accentColor, hasEnergy
+            VisualizerStyle.DIGITAL_MATRIX -> drawDigitalMatrix(
+                bands, startColor, midColor, endColor, accentColor, hasEnergy
             )
-            VisualizerStyle.SMOOTH_WAVE -> drawSmoothWave(
-                waveform, bands, snapshot.bassEnergy, startColor, midColor, endColor, accentColor, hasEnergy
+            VisualizerStyle.CRYSTAL_SPECTRUM -> drawCrystalSpectrum(
+                bands, startColor, midColor, endColor, accentColor, hasEnergy
+            )
+            VisualizerStyle.SPECTRUM_HUD -> drawSpectrumHud(
+                bands, scaledBass, scaledMid, scaledTreble, startColor, midColor, endColor, accentColor, hasEnergy
+            )
+
+            // --- Energy, Light & Particles ---
+            VisualizerStyle.PARTICLE_SPECTRUM -> drawParticleSpectrum(
+                bands, peaks, startColor, midColor, endColor, accentColor, hasEnergy
             )
             VisualizerStyle.FIRE_SPECTRUM -> drawFireSpectrum(
                 bands, peaks, hasEnergy
             )
-            VisualizerStyle.PULSE_SPECTRUM -> drawPulseSpectrum(
-                bands, snapshot.bassEnergy, snapshot.midEnergy, snapshot.trebleEnergy,
-                startColor, midColor, endColor, accentColor, hasEnergy
+            VisualizerStyle.INFERNO_FLAME -> drawInfernoFlame(
+                bands, peaks, scaledBass, config, hasEnergy
             )
-            VisualizerStyle.LED_MATRIX -> drawLedMatrix(
-                bands, peaks, startColor, midColor, endColor, accentColor, hasEnergy
+            VisualizerStyle.PLASMA_ENERGY -> drawPlasmaEnergy(
+                bands, scaledBass, startColor, midColor, endColor, accentColor, config, hasEnergy
             )
+            VisualizerStyle.PLASMA_WAVES -> drawPlasmaWaves(
+                bands, scaledBass, scaledMid, startColor, midColor, endColor, accentColor, config, hasEnergy
+            )
+            VisualizerStyle.ELECTRIC_STORM -> drawElectricStorm(
+                bands, scaledTreble, startColor, midColor, accentColor, config, hasEnergy
+            )
+            VisualizerStyle.PARTICLE_GALAXY -> drawParticleGalaxy(
+                bands, scaledBass, startColor, midColor, endColor, accentColor, config, hasEnergy
+            )
+            VisualizerStyle.PARTICLE_EXPLOSION -> drawParticleExplosion(
+                bands, scaledBass, startColor, midColor, endColor, accentColor, config, hasEnergy
+            )
+            VisualizerStyle.LIGHT_TRAILS -> drawLightTrails(
+                bands, scaledBass, scaledMid, startColor, midColor, endColor, accentColor, hasEnergy
+            )
+            VisualizerStyle.DUAL_LASER -> drawDualLaser(
+                bands, scaledBass, scaledTreble, startColor, endColor, accentColor, hasEnergy
+            )
+            VisualizerStyle.MAGNETIC_FIELD -> drawMagneticField(
+                bands, scaledBass, scaledMid, startColor, midColor, endColor, config, hasEnergy
+            )
+
+            // --- Artistic, Liquid & Galactic ---
             VisualizerStyle.AURORA_RIBBON -> drawAuroraRibbon(
-                bands, snapshot.bassEnergy, snapshot.midEnergy, snapshot.trebleEnergy,
-                startColor, midColor, endColor, accentColor, hasEnergy
+                bands, scaledBass, scaledMid, scaledTreble, startColor, midColor, endColor, accentColor, hasEnergy
+            )
+            VisualizerStyle.AURORA_FLOW -> drawAuroraFlow(
+                bands, scaledBass, startColor, midColor, endColor, accentColor, hasEnergy
+            )
+            VisualizerStyle.LIQUID_FLOW -> drawLiquidFlow(
+                bands, scaledBass, scaledMid, startColor, midColor, endColor, hasEnergy
+            )
+            VisualizerStyle.LIQUID_SPECTRUM -> drawLiquidSpectrum(
+                bands, startColor, midColor, endColor, hasEnergy
+            )
+            VisualizerStyle.LIQUID_METAL -> drawLiquidMetal(
+                waveform, bands, hasEnergy
+            )
+            VisualizerStyle.GALAXY_VORTEX -> drawGalaxyVortex(
+                bands, scaledBass, scaledMid, startColor, midColor, endColor, accentColor, config, hasEnergy
+            )
+            VisualizerStyle.SOUND_GALAXY -> drawSoundGalaxy(
+                bands, scaledBass, startColor, midColor, endColor, accentColor, config, hasEnergy
+            )
+            VisualizerStyle.DNA_SPECTRUM -> drawDnaSpectrum(
+                bands, scaledBass, startColor, midColor, endColor, accentColor, hasEnergy
+            )
+            VisualizerStyle.KINETIC_SHAPES -> drawKineticShapes(
+                bands, scaledBass, scaledMid, scaledTreble, startColor, midColor, endColor, accentColor, hasEnergy
+            )
+            VisualizerStyle.KINETIC_TYPOGRAPHY -> drawKineticTypography(
+                bands, scaledBass, startColor, midColor, endColor, accentColor, hasEnergy
             )
         }
     }

@@ -39,11 +39,13 @@ import com.example.player.music.SLEEP_TIMER_PRESET_MINUTES
 import com.example.player.music.SleepTimerMode
 import com.example.player.music.SleepTimerState
 import com.example.player.music.SpectrumSnapshot
+import com.example.player.music.VisualizerCategory
 import com.example.player.music.VisualizerPalette
 import com.example.player.music.VisualizerSelectionMode
 import com.example.player.music.VisualizerStyle
 import com.example.player.music.pickNextRandomVisualizerStyle
 import com.example.ui.music.AudioSpectrumVisualizer
+import com.example.ui.music.MiniAudioVisualizer
 import com.example.ui.music.MusicControlTab
 import com.example.ui.music.MusicEqualizerSheet
 import com.example.ui.music.MusicPlayerScreen
@@ -356,7 +358,7 @@ class AdvancedMusicPlayerRobolectricTest {
         composeRule.onNodeWithTag("music_play_pause_button").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("music_visualizer_container").performScrollTo().performClick()
         assertNotNull(lastSettings)
-        assertEquals(VisualizerStyle.CIRCULAR_SPECTRUM, lastSettings?.visualizerStyle)
+        assertEquals(VisualizerStyle.NEON_SPECTRUM, lastSettings?.visualizerStyle)
 
         // Open Equalizer sheet and verify 10-band EQ preset + Speed/Pitch + Visualizer tabs
         composeRule.onNodeWithTag("music_quick_eq_button").performScrollTo().performClick()
@@ -369,13 +371,16 @@ class AdvancedMusicPlayerRobolectricTest {
         composeRule.onNodeWithTag("music_pitch_slider").performScrollTo().assertIsDisplayed()
 
         composeRule.onNodeWithTag("music_sheet_tab_VISUALIZER").performClick()
-        VisualizerStyle.entries.forEach { style ->
-            composeRule.onNodeWithTag("visualizer_style_chip_${style.name}").assertExists()
+        composeRule.onNodeWithTag("visualizer_cat_ALL").assertExists()
+        VisualizerCategory.entries.forEach { cat ->
+            composeRule.onNodeWithTag("visualizer_cat_${cat.name}").assertExists()
         }
+        composeRule.onNodeWithTag("visualizer_confirm_apply_button").assertExists()
+        composeRule.onNodeWithTag("visualizer_style_chip_CLASSIC_EQUALIZER").assertExists()
     }
 
     @Test
-    fun allEightVisualizerStyles_renderWithoutError() {
+    fun allSixtyOneVisualizerStyles_renderWithoutError() {
         val snapshot = SpectrumSnapshot(
             bands = FloatArray(32) { 0.45f },
             peaks = FloatArray(32) { 0.65f },
@@ -385,17 +390,27 @@ class AdvancedMusicPlayerRobolectricTest {
             trebleEnergy = 0.3f,
             timestampMs = 10L
         )
+        val fullConfig = MusicAudioSettings(
+            dynamicColorEnabled = true,
+            bassReaction = 1.4f,
+            glowIntensity = 0.9f,
+            reflectionEnabled = true,
+            reflectionIntensity = 0.5f,
+            backgroundEffectsEnabled = true,
+            performanceMode = false
+        ).renderConfig()
         composeRule.setContent {
             SafiTheme(themeMode = AppThemeMode.DARK, language = AppLanguage.ENGLISH) {
                 Column {
                     VisualizerStyle.entries.forEach { style ->
-                        Box(modifier = Modifier.size(width = 200.dp, height = 60.dp)) {
+                        Box(modifier = Modifier.size(width = 160.dp, height = 40.dp)) {
                             AudioSpectrumVisualizer(
                                 snapshot = snapshot,
                                 style = style,
                                 palette = VisualizerPalette.VIDOX_NEON,
                                 enabled = true,
-                                isPlaying = true
+                                isPlaying = true,
+                                config = fullConfig
                             )
                         }
                     }
@@ -405,6 +420,37 @@ class AdvancedMusicPlayerRobolectricTest {
         VisualizerStyle.entries.forEach { style ->
             composeRule.onNodeWithTag("audio_spectrum_visualizer_${style.name}").assertExists()
         }
+    }
+
+    @Test
+    fun miniAudioVisualizer_rendersWhenEnabledAndStopsWhenDisabled() {
+        val snapshot = SpectrumSnapshot(
+            bands = FloatArray(32) { 0.55f },
+            peaks = FloatArray(32) { 0.7f },
+            bassEnergy = 0.6f,
+            timestampMs = 5L
+        )
+        val showMini = androidx.compose.runtime.mutableStateOf(true)
+        val playing = androidx.compose.runtime.mutableStateOf(true)
+        composeRule.setContent {
+            SafiTheme(themeMode = AppThemeMode.DARK, language = AppLanguage.ENGLISH) {
+                MiniAudioVisualizer(
+                    snapshot = snapshot,
+                    isPlaying = playing.value,
+                    enabled = showMini.value,
+                    palette = VisualizerPalette.VIDOX_NEON
+                )
+            }
+        }
+        composeRule.onNodeWithTag("mini_audio_visualizer").assertIsDisplayed()
+
+        // Pause keeps calm idle bars visible
+        composeRule.runOnIdle { playing.value = false }
+        composeRule.onNodeWithTag("mini_audio_visualizer").assertIsDisplayed()
+
+        // Disable removes mini visualizer cleanly
+        composeRule.runOnIdle { showMini.value = false }
+        composeRule.onNodeWithTag("mini_audio_visualizer").assertDoesNotExist()
     }
 
     @Test
@@ -645,8 +691,14 @@ class AdvancedMusicPlayerRobolectricTest {
     }
 
     @Test
-    fun repositoryJson_persistsAllTwentyVisualizerStyles() {
-        assertEquals(20, VisualizerStyle.entries.size)
+    fun repositoryJson_persistsAllSixtyOneVisualizerStylesAndProEffects() {
+        assertEquals(61, VisualizerStyle.entries.size)
+        VisualizerCategory.entries.forEach { category ->
+            assertTrue(
+                "Category $category must contain styles",
+                VisualizerStyle.entries.any { it.category == category }
+            )
+        }
         VisualizerStyle.entries.forEach { style ->
             val encoded = MusicLibraryRepository.encodeSettings(
                 MusicAudioSettings(visualizerStyle = style)
@@ -654,6 +706,42 @@ class AdvancedMusicPlayerRobolectricTest {
             val decoded = MusicLibraryRepository.decodeSettings(encoded)
             assertEquals("Failed round-trip for $style", style, decoded.visualizerStyle)
         }
+
+        // Pro visual effects persistence round-trip
+        val pro = MusicAudioSettings(
+            dynamicColorEnabled = true,
+            bassReaction = 1.65f,
+            glowIntensity = 1.15f,
+            visualizerSensitivity = 1.85f,
+            reflectionEnabled = false,
+            reflectionIntensity = 0.62f,
+            backgroundEffectsEnabled = true,
+            performanceMode = true
+        )
+        val decodedPro = MusicLibraryRepository.decodeSettings(MusicLibraryRepository.encodeSettings(pro))
+        assertTrue(decodedPro.dynamicColorEnabled)
+        assertEquals(1.65f, decodedPro.bassReaction, 0.01f)
+        assertEquals(1.15f, decodedPro.glowIntensity, 0.01f)
+        assertEquals(1.85f, decodedPro.visualizerSensitivity, 0.01f)
+        assertFalse(decodedPro.reflectionEnabled)
+        assertEquals(0.62f, decodedPro.reflectionIntensity, 0.01f)
+        assertTrue(decodedPro.backgroundEffectsEnabled)
+        assertTrue(decodedPro.performanceMode)
+
+        // Performance mode cleanly suppresses expensive layers in renderConfig()
+        val perfConfig = decodedPro.renderConfig()
+        assertEquals(0f, perfConfig.glowIntensity, 0.001f)
+        assertFalse(perfConfig.reflectionEnabled)
+        assertEquals(0f, perfConfig.reflectionIntensity, 0.001f)
+        assertFalse(perfConfig.backgroundEffectsEnabled)
+        assertTrue(perfConfig.performanceMode)
+
+        // Legacy JSON defaults remain safe
+        val legacy = MusicLibraryRepository.decodeSettings("""{"visualizerStyle":"NEON_SPECTRUM"}""")
+        assertFalse(legacy.dynamicColorEnabled)
+        assertFalse(legacy.backgroundEffectsEnabled)
+        assertFalse(legacy.performanceMode)
+        assertTrue(legacy.reflectionEnabled)
     }
 
     @Test
@@ -872,7 +960,22 @@ class AdvancedMusicPlayerRobolectricTest {
         composeRule.onNodeWithTag("visualizer_mode_RANDOM_AUTO").performClick()
         assertEquals(VisualizerSelectionMode.RANDOM_AUTO, modePicked)
 
+        // Category filter + preview before apply + explicit Confirm & Apply
+        composeRule.onNodeWithTag("visualizer_cat_ENERGY_PARTICLES").performScrollTo().performClick()
         composeRule.onNodeWithTag("visualizer_style_chip_FIRE_SPECTRUM").performScrollTo().performClick()
+        assertNull("Selecting a card must preview before explicit confirm", manualStylePicked)
+
+        composeRule.onNodeWithTag("visualizer_confirm_apply_button").performScrollTo().performClick()
         assertEquals(VisualizerStyle.FIRE_SPECTRUM, manualStylePicked)
+
+        // All 7 pro effect controls exist
+        composeRule.onNodeWithTag("visualizer_dynamic_color_switch").assertExists()
+        composeRule.onNodeWithTag("visualizer_bass_reaction_slider").assertExists()
+        composeRule.onNodeWithTag("visualizer_glow_intensity_slider").assertExists()
+        composeRule.onNodeWithTag("visualizer_sensitivity_slider").assertExists()
+        composeRule.onNodeWithTag("visualizer_reflection_switch").assertExists()
+        composeRule.onNodeWithTag("visualizer_reflection_intensity_slider").assertExists()
+        composeRule.onNodeWithTag("visualizer_background_effects_switch").assertExists()
+        composeRule.onNodeWithTag("visualizer_performance_mode_switch").assertExists()
     }
 }

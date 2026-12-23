@@ -619,6 +619,13 @@ class MusicLibraryRepository(
             obj.put("visualizerBarCount", s.visualizerBarCount)
             obj.put("visualizerSensitivity", s.visualizerSensitivity.toDouble())
             obj.put("visualizerSmoothing", s.visualizerSmoothing.toDouble())
+            obj.put("dynamicColorEnabled", s.dynamicColorEnabled)
+            obj.put("bassReaction", s.bassReaction.toDouble())
+            obj.put("glowIntensity", s.glowIntensity.toDouble())
+            obj.put("reflectionEnabled", s.reflectionEnabled)
+            obj.put("reflectionIntensity", s.reflectionIntensity.toDouble())
+            obj.put("backgroundEffectsEnabled", s.backgroundEffectsEnabled)
+            obj.put("performanceMode", s.performanceMode)
             return obj.toString()
         }
 
@@ -660,7 +667,14 @@ class MusicLibraryRepository(
                     }.getOrDefault(VisualizerPalette.VIDOX_NEON),
                     visualizerBarCount = obj.optInt("visualizerBarCount", 32),
                     visualizerSensitivity = obj.optDouble("visualizerSensitivity", 1.2).toFloat(),
-                    visualizerSmoothing = obj.optDouble("visualizerSmoothing", 0.68).toFloat()
+                    visualizerSmoothing = obj.optDouble("visualizerSmoothing", 0.68).toFloat(),
+                    dynamicColorEnabled = obj.optBoolean("dynamicColorEnabled", false),
+                    bassReaction = obj.optDouble("bassReaction", 1.0).toFloat(),
+                    glowIntensity = obj.optDouble("glowIntensity", 0.65).toFloat(),
+                    reflectionEnabled = obj.optBoolean("reflectionEnabled", true),
+                    reflectionIntensity = obj.optDouble("reflectionIntensity", 0.35).toFloat(),
+                    backgroundEffectsEnabled = obj.optBoolean("backgroundEffectsEnabled", false),
+                    performanceMode = obj.optBoolean("performanceMode", false)
                 ).normalized()
             }.getOrDefault(MusicAudioSettings())
         }

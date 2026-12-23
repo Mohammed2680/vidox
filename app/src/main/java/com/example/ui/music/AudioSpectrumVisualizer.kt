@@ -1,0 +1,546 @@
+package com.example.ui.music
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import com.example.player.music.SpectrumSnapshot
+import com.example.player.music.VisualizerPalette
+import com.example.player.music.VisualizerStyle
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sin
+
+/**
+ * Pure Jetpack Compose Canvas visualizer rendering real FFT magnitudes and PCM waveforms
+ * across all 8 selectable styles. Completely decoupled from audio FFT calculation.
+ */
+@Composable
+fun AudioSpectrumVisualizer(
+    snapshot: SpectrumSnapshot,
+    style: VisualizerStyle,
+    palette: VisualizerPalette,
+    enabled: Boolean,
+    isPlaying: Boolean,
+    modifier: Modifier = Modifier,
+    accessibilityLabel: String = "Audio spectrum visualizer"
+) {
+    val startColor = remember(palette) { Color(palette.startColorHex) }
+    val midColor = remember(palette) { Color(palette.midColorHex) }
+    val endColor = remember(palette) { Color(palette.endColorHex) }
+    val accentColor = remember(palette) { Color(palette.accentHex) }
+    val idleTrackColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+
+    Canvas(
+        modifier = modifier
+            .fillMaxSize()
+            .testTag("audio_spectrum_visualizer_${style.name}")
+            .semantics { contentDescription = accessibilityLabel }
+    ) {
+        if (!enabled) {
+            drawLine(
+                color = idleTrackColor,
+                start = Offset(0f, size.height / 2f),
+                end = Offset(size.width, size.height / 2f),
+                strokeWidth = 2.dp.toPx(),
+                cap = StrokeCap.Round
+            )
+            return@Canvas
+        }
+
+        val bands = snapshot.bands
+        val peaks = snapshot.peaks
+        val waveform = snapshot.waveform
+        val hasEnergy = isPlaying && (bands.any { it > 0.008f } || waveform.any { kotlin.math.abs(it) > 0.008f })
+
+        when (style) {
+            VisualizerStyle.CLASSIC_EQUALIZER -> drawClassicEqualizer(
+                bands, peaks, startColor, midColor, endColor, accentColor, hasEnergy
+            )
+            VisualizerStyle.GRADIENT_SPECTRUM -> drawGradientSpectrum(
+                bands, peaks, startColor, midColor, endColor, accentColor, hasEnergy
+            )
+            VisualizerStyle.CIRCULAR_SPECTRUM -> drawCircularSpectrum(
+                bands, snapshot.bassEnergy, startColor, midColor, endColor, accentColor
+            )
+            VisualizerStyle.WAVEFORM -> drawWaveform(
+                waveform, snapshot.bassEnergy, startColor, midColor, endColor, hasEnergy
+            )
+            VisualizerStyle.RADIAL_BARS -> drawRadialBars(
+                bands, snapshot.bassEnergy, startColor, midColor, endColor, accentColor
+            )
+            VisualizerStyle.FREQUENCY_WAVES -> drawFrequencyWaves(
+                bands, startColor, midColor, endColor, accentColor, hasEnergy
+            )
+            VisualizerStyle.MIRROR_SPECTRUM -> drawMirrorSpectrum(
+                bands, startColor, midColor, endColor, accentColor, hasEnergy
+            )
+            VisualizerStyle.MINIMAL_SPECTRUM -> drawMinimalSpectrum(
+                bands, peaks, startColor, endColor, idleTrackColor, hasEnergy
+            )
+        }
+    }
+}
+
+private fun DrawScope.bandColor(
+    fraction: Float,
+    start: Color,
+    mid: Color,
+    end: Color
+): Color {
+    val t = fraction.coerceIn(0f, 1f)
+    return if (t < 0.5f) lerp(start, mid, t * 2f) else lerp(mid, end, (t - 0.5f) * 2f)
+}
+
+private fun DrawScope.drawClassicEqualizer(
+    bands: FloatArray,
+    peaks: FloatArray,
+    start: Color,
+    mid: Color,
+    end: Color,
+    accent: Color,
+    hasEnergy: Boolean
+) {
+    if (bands.isEmpty()) return
+    val count = bands.size
+    val gap = (size.width / count) * 0.24f
+    val barW = ((size.width - gap * (count - 1)) / count).coerceAtLeast(2f)
+    val mainHeight = size.height * 0.78f
+    val baselineY = mainHeight
+    val segmentCount = 12
+    val segGap = 2.dp.toPx()
+    val segH = ((mainHeight - segGap * (segmentCount - 1)) / segmentCount).coerceAtLeast(2f)
+
+    for (i in 0 until count) {
+        val x = i * (barW + gap)
+        val level = if (hasEnergy) bands[i].coerceIn(0.03f, 1f) else 0.05f
+        val litSegments = max(1, (level * segmentCount).toInt())
+        val baseCol = bandColor(i.toFloat() / max(1, count - 1), start, mid, end)
+
+        for (s in 0 until litSegments) {
+            val topY = baselineY - (s + 1) * segH - s * segGap
+            val segCol = if (s >= segmentCount - 2) accent else baseCol
+            drawRoundRect(
+                color = segCol.copy(alpha = 0.22f),
+                topLeft = Offset(x - 1f, topY - 1f),
+                size = Size(barW + 2f, segH + 2f),
+                cornerRadius = CornerRadius(3f, 3f)
+            )
+            drawRoundRect(
+                color = segCol,
+                topLeft = Offset(x, topY),
+                size = Size(barW, segH),
+                cornerRadius = CornerRadius(2.5f, 2.5f)
+            )
+        }
+
+        // Peak hold cap
+        val peakVal = if (hasEnergy && i < peaks.size) peaks[i].coerceIn(0f, 1f) else 0f
+        if (peakVal > 0.08f) {
+            val capY = baselineY - peakVal * mainHeight
+            drawRoundRect(
+                color = accent,
+                topLeft = Offset(x, (capY - segH * 0.6f).coerceAtLeast(0f)),
+                size = Size(barW, (segH * 0.55f).coerceAtLeast(2f)),
+                cornerRadius = CornerRadius(2f, 2f)
+            )
+        }
+
+        // Subtle reflection underneath
+        val refH = (level * (size.height - mainHeight) * 0.85f).coerceAtLeast(2f)
+        drawRect(
+            brush = Brush.verticalGradient(
+                colors = listOf(baseCol.copy(alpha = 0.26f), Color.Transparent),
+                startY = baselineY + 3.dp.toPx(),
+                endY = baselineY + 3.dp.toPx() + refH
+            ),
+            topLeft = Offset(x, baselineY + 3.dp.toPx()),
+            size = Size(barW, refH)
+        )
+    }
+}
+
+private fun DrawScope.drawGradientSpectrum(
+    bands: FloatArray,
+    peaks: FloatArray,
+    start: Color,
+    mid: Color,
+    end: Color,
+    accent: Color,
+    hasEnergy: Boolean
+) {
+    if (bands.isEmpty()) return
+    val count = bands.size
+    val gap = (size.width / count) * 0.28f
+    val barW = ((size.width - gap * (count - 1)) / count).coerceAtLeast(2.5f)
+    val mainHeight = size.height * 0.78f
+    val baselineY = mainHeight
+    val radius = CornerRadius(barW / 2f, barW / 2f)
+
+    for (i in 0 until count) {
+        val x = i * (barW + gap)
+        val level = if (hasEnergy) bands[i].coerceIn(0.04f, 1f) else 0.06f
+        val barH = (level * mainHeight).coerceAtLeast(3.dp.toPx())
+        val topY = baselineY - barH
+        val horizontalCol = bandColor(i.toFloat() / max(1, count - 1), start, mid, end)
+
+        // Subtle outer glow
+        drawRoundRect(
+            color = horizontalCol.copy(alpha = 0.22f * level + 0.06f),
+            topLeft = Offset(x - 2.dp.toPx(), (topY - 2.dp.toPx()).coerceAtLeast(0f)),
+            size = Size(barW + 4.dp.toPx(), (barH + 4.dp.toPx()).coerceAtMost(mainHeight)),
+            cornerRadius = radius
+        )
+
+        drawRoundRect(
+            brush = Brush.verticalGradient(
+                colors = listOf(accent, horizontalCol, horizontalCol.copy(alpha = 0.65f)),
+                startY = topY,
+                endY = baselineY
+            ),
+            topLeft = Offset(x, topY),
+            size = Size(barW, barH),
+            cornerRadius = radius
+        )
+
+        val peakVal = if (hasEnergy && i < peaks.size) peaks[i] else 0f
+        if (peakVal > 0.12f) {
+            val peakY = (baselineY - peakVal * mainHeight - 3.dp.toPx()).coerceAtLeast(0f)
+            drawCircle(
+                color = accent.copy(alpha = 0.9f),
+                radius = (barW * 0.35f).coerceIn(1.8f, 4.5f),
+                center = Offset(x + barW / 2f, peakY)
+            )
+        }
+
+        // Mirror reflection
+        val reflH = (barH * 0.28f).coerceAtMost(size.height - baselineY - 3.dp.toPx()).coerceAtLeast(2f)
+        drawRoundRect(
+            brush = Brush.verticalGradient(
+                colors = listOf(horizontalCol.copy(alpha = 0.28f), Color.Transparent),
+                startY = baselineY + 3.dp.toPx(),
+                endY = baselineY + 3.dp.toPx() + reflH
+            ),
+            topLeft = Offset(x, baselineY + 3.dp.toPx()),
+            size = Size(barW, reflH),
+            cornerRadius = radius
+        )
+    }
+}
+
+private fun DrawScope.drawCircularSpectrum(
+    bands: FloatArray,
+    bassEnergy: Float,
+    start: Color,
+    mid: Color,
+    end: Color,
+    accent: Color
+) {
+    val count = max(1, bands.size)
+    val center = Offset(size.width / 2f, size.height / 2f)
+    val maxRadius = min(size.width, size.height) * 0.48f
+    val innerRadius = maxRadius * (0.48f + bassEnergy * 0.08f)
+    val maxBarLen = (maxRadius - innerRadius).coerceAtLeast(8f)
+
+    // Ambient bass halo
+    drawCircle(
+        brush = Brush.radialGradient(
+            colors = listOf(mid.copy(alpha = 0.25f * bassEnergy + 0.06f), Color.Transparent),
+            center = center,
+            radius = innerRadius * 1.35f
+        ),
+        radius = innerRadius * 1.35f,
+        center = center
+    )
+
+    drawCircle(
+        brush = Brush.sweepGradient(listOf(start, mid, end, start), center = center),
+        radius = innerRadius,
+        center = center,
+        style = Stroke(width = 2.dp.toPx())
+    )
+
+    val strokeW = (2.2f * PI.toFloat() * innerRadius / count * 0.58f).coerceIn(2.dp.toPx(), 7.dp.toPx())
+    for (i in 0 until count) {
+        val angleDeg = (360f / count) * i - 90f
+        val rad = angleDeg * (PI / 180.0)
+        val level = bands[i].coerceIn(0.05f, 1f)
+        val len = level * maxBarLen
+        val cosA = cos(rad).toFloat()
+        val sinA = sin(rad).toFloat()
+        val p0 = Offset(center.x + cosA * (innerRadius + 3.dp.toPx()), center.y + sinA * (innerRadius + 3.dp.toPx()))
+        val p1 = Offset(center.x + cosA * (innerRadius + 3.dp.toPx() + len), center.y + sinA * (innerRadius + 3.dp.toPx() + len))
+        val col = bandColor(i.toFloat() / max(1, count - 1), start, mid, end)
+
+        drawLine(
+            color = if (level > 0.72f) accent else col,
+            start = p0,
+            end = p1,
+            strokeWidth = strokeW,
+            cap = StrokeCap.Round
+        )
+    }
+}
+
+private fun DrawScope.drawWaveform(
+    waveform: FloatArray,
+    bassEnergy: Float,
+    start: Color,
+    mid: Color,
+    end: Color,
+    hasEnergy: Boolean
+) {
+    val midY = size.height / 2f
+    val amp = size.height * 0.42f
+    val points = max(2, waveform.size)
+    val stepX = size.width / (points - 1).toFloat()
+
+    val primaryPath = Path()
+    val fillPath = Path()
+    val firstVal = if (hasEnergy) waveform[0] else 0f
+    primaryPath.moveTo(0f, midY - firstVal * amp)
+    fillPath.moveTo(0f, midY)
+    fillPath.lineTo(0f, midY - firstVal * amp)
+
+    for (i in 1 until points) {
+        val prevVal = if (hasEnergy) waveform[i - 1] else 0f
+        val curVal = if (hasEnergy) waveform[i] else 0f
+        val x0 = (i - 1) * stepX
+        val y0 = midY - prevVal * amp
+        val x1 = i * stepX
+        val y1 = midY - curVal * amp
+        val ctrlX = (x0 + x1) / 2f
+        primaryPath.cubicTo(ctrlX, y0, ctrlX, y1, x1, y1)
+        fillPath.cubicTo(ctrlX, y0, ctrlX, y1, x1, y1)
+    }
+    fillPath.lineTo(size.width, midY)
+    fillPath.close()
+
+    drawPath(
+        path = fillPath,
+        brush = Brush.horizontalGradient(
+            listOf(start.copy(alpha = 0.22f), mid.copy(alpha = 0.16f), end.copy(alpha = 0.22f))
+        )
+    )
+    // Soft glow stroke
+    drawPath(
+        path = primaryPath,
+        brush = Brush.horizontalGradient(listOf(start, mid, end)),
+        style = Stroke(width = (5.dp.toPx() + bassEnergy * 3.dp.toPx()), cap = StrokeCap.Round, join = StrokeJoin.Round),
+        alpha = 0.28f
+    )
+    // Crisp main line
+    drawPath(
+        path = primaryPath,
+        brush = Brush.horizontalGradient(listOf(start, mid, end)),
+        style = Stroke(width = 2.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+    )
+}
+
+private fun DrawScope.drawRadialBars(
+    bands: FloatArray,
+    bassEnergy: Float,
+    start: Color,
+    mid: Color,
+    end: Color,
+    accent: Color
+) {
+    val count = max(1, bands.size)
+    val center = Offset(size.width / 2f, size.height / 2f)
+    val maxRadius = min(size.width, size.height) * 0.49f
+    val coreRadius = maxRadius * (0.20f + bassEnergy * 0.06f)
+
+    // Symmetric mirrored radial rays
+    for (i in 0 until count) {
+        val angleDeg = (360f / count) * i - 90f
+        val rad = angleDeg * (PI / 180.0)
+        val level = bands[i].coerceIn(0.06f, 1f)
+        val outerR = coreRadius + level * (maxRadius - coreRadius)
+        val cosA = cos(rad).toFloat()
+        val sinA = sin(rad).toFloat()
+        val col = bandColor(i.toFloat() / max(1, count - 1), start, mid, end)
+
+        drawLine(
+            brush = Brush.linearGradient(
+                colors = listOf(col.copy(alpha = 0.55f), if (level > 0.7f) accent else end),
+                start = Offset(center.x + cosA * coreRadius, center.y + sinA * coreRadius),
+                end = Offset(center.x + cosA * outerR, center.y + sinA * outerR)
+            ),
+            start = Offset(center.x + cosA * coreRadius, center.y + sinA * coreRadius),
+            end = Offset(center.x + cosA * outerR, center.y + sinA * outerR),
+            strokeWidth = 3.2.dp.toPx(),
+            cap = StrokeCap.Round
+        )
+    }
+
+    drawCircle(
+        brush = Brush.radialGradient(
+            colors = listOf(accent.copy(alpha = 0.75f), mid.copy(alpha = 0.4f), Color.Transparent),
+            center = center,
+            radius = coreRadius * 1.4f
+        ),
+        radius = coreRadius * 1.4f,
+        center = center
+    )
+}
+
+private fun DrawScope.drawFrequencyWaves(
+    bands: FloatArray,
+    start: Color,
+    mid: Color,
+    end: Color,
+    accent: Color,
+    hasEnergy: Boolean
+) {
+    if (bands.size < 3) return
+    val third = max(1, bands.size / 3)
+    val layers = listOf(
+        Triple(bands.copyOfRange(0, third), start, 0.90f),
+        Triple(bands.copyOfRange(third, min(bands.size, third * 2)), mid, 0.78f),
+        Triple(bands.copyOfRange(min(bands.size - 1, third * 2), bands.size), end, 0.65f)
+    )
+    val baseline = size.height * 0.92f
+
+    for ((slice, color, heightScale) in layers) {
+        if (slice.isEmpty()) continue
+        val path = Path()
+        val linePath = Path()
+        val segW = size.width / max(1, slice.size).toFloat()
+
+        path.moveTo(0f, baseline)
+        val firstH = if (hasEnergy) slice[0] * baseline * heightScale else 4.dp.toPx()
+        path.lineTo(0f, baseline - firstH)
+        linePath.moveTo(0f, baseline - firstH)
+
+        for (i in 1..slice.size) {
+            val prev = if (hasEnergy) slice[i - 1] else 0.04f
+            val cur = if (hasEnergy) slice[min(i, slice.size - 1)] else 0.04f
+            val x0 = (i - 1) * segW
+            val x1 = i * segW
+            val y0 = baseline - (prev * baseline * heightScale).coerceAtLeast(3.dp.toPx())
+            val y1 = baseline - (cur * baseline * heightScale).coerceAtLeast(3.dp.toPx())
+            val cx = (x0 + x1) / 2f
+            path.cubicTo(cx, y0, cx, y1, x1, y1)
+            linePath.cubicTo(cx, y0, cx, y1, x1, y1)
+        }
+        path.lineTo(size.width, baseline)
+        path.close()
+
+        drawPath(
+            path = path,
+            brush = Brush.verticalGradient(
+                colors = listOf(color.copy(alpha = 0.45f), color.copy(alpha = 0.04f)),
+                startY = 0f,
+                endY = baseline
+            )
+        )
+        drawPath(
+            path = linePath,
+            color = lerp(color, accent, 0.25f),
+            style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
+        )
+    }
+}
+
+private fun DrawScope.drawMirrorSpectrum(
+    bands: FloatArray,
+    start: Color,
+    mid: Color,
+    end: Color,
+    accent: Color,
+    hasEnergy: Boolean
+) {
+    if (bands.isEmpty()) return
+    val count = bands.size
+    val gap = (size.width / count) * 0.28f
+    val barW = ((size.width - gap * (count - 1)) / count).coerceAtLeast(2.5f)
+    val midY = size.height / 2f
+    val maxHalf = size.height * 0.46f
+    val corner = CornerRadius(barW / 2f, barW / 2f)
+
+    // Luminous center axis
+    drawLine(
+        brush = Brush.horizontalGradient(listOf(start.copy(alpha = 0.35f), accent.copy(alpha = 0.5f), end.copy(alpha = 0.35f))),
+        start = Offset(0f, midY),
+        end = Offset(size.width, midY),
+        strokeWidth = 1.dp.toPx()
+    )
+
+    for (i in 0 until count) {
+        val x = i * (barW + gap)
+        val level = if (hasEnergy) bands[i].coerceIn(0.05f, 1f) else 0.06f
+        val halfH = (level * maxHalf).coerceAtLeast(2.dp.toPx())
+        val col = bandColor(i.toFloat() / max(1, count - 1), start, mid, end)
+
+        drawRoundRect(
+            brush = Brush.verticalGradient(
+                colors = listOf(accent, col, accent),
+                startY = midY - halfH,
+                endY = midY + halfH
+            ),
+            topLeft = Offset(x, midY - halfH),
+            size = Size(barW, halfH * 2f),
+            cornerRadius = corner
+        )
+    }
+}
+
+private fun DrawScope.drawMinimalSpectrum(
+    bands: FloatArray,
+    peaks: FloatArray,
+    start: Color,
+    end: Color,
+    idleTrackColor: Color,
+    hasEnergy: Boolean
+) {
+    if (bands.isEmpty()) return
+    val count = bands.size
+    val step = size.width / max(1, count).toFloat()
+    val strokeW = (step * 0.32f).coerceIn(1.5.dp.toPx(), 4.dp.toPx())
+    val baselineY = size.height * 0.90f
+    val maxH = size.height * 0.78f
+
+    drawLine(
+        color = idleTrackColor,
+        start = Offset(0f, baselineY),
+        end = Offset(size.width, baselineY),
+        strokeWidth = 1.dp.toPx()
+    )
+
+    for (i in 0 until count) {
+        val cx = i * step + step / 2f
+        val level = if (hasEnergy) bands[i].coerceIn(0.03f, 1f) else 0.04f
+        val topY = baselineY - level * maxH
+        val col = lerp(start, end, i.toFloat() / max(1, count - 1))
+        drawLine(
+            color = col,
+            start = Offset(cx, baselineY),
+            end = Offset(cx, topY),
+            strokeWidth = strokeW,
+            cap = StrokeCap.Round
+        )
+        if (hasEnergy && i < peaks.size && peaks[i] > 0.14f) {
+            val dotY = (baselineY - peaks[i] * maxH - 4.dp.toPx()).coerceAtLeast(2.dp.toPx())
+            drawCircle(color = col.copy(alpha = 0.85f), radius = strokeW * 0.52f, center = Offset(cx, dotY))
+        }
+    }
+}

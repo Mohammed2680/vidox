@@ -9,6 +9,9 @@ import com.example.data.network.VideoExtractorService
 import com.example.data.repository.DownloadRepository
 
 import com.example.ads.AdMobManager
+import com.example.data.music.MusicLibraryRepository
+import com.example.player.music.MusicAudioEngine
+import com.example.player.music.MusicPlaybackController
 import com.example.protection.AdultDomainDatabase
 import com.example.protection.ContentProtectionEngine
 
@@ -45,6 +48,25 @@ class SafiApplication : Application() {
             extractorService = VideoExtractorService(),
             mediaDownloader = MediaDownloader(applicationContext),
             contentProtectionEngine = contentProtectionEngine
+        )
+    }
+
+    val musicAudioEngine: MusicAudioEngine by lazy {
+        MusicAudioEngine()
+    }
+
+    val musicLibraryRepository: MusicLibraryRepository by lazy {
+        MusicLibraryRepository(
+            context = applicationContext,
+            downloadRecordDao = database.downloadRecordDao()
+        )
+    }
+
+    val musicPlaybackController: MusicPlaybackController by lazy {
+        MusicPlaybackController(
+            context = applicationContext,
+            repository = musicLibraryRepository,
+            audioEngine = musicAudioEngine
         )
     }
 

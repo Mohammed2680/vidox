@@ -87,6 +87,16 @@ import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Album
+import androidx.compose.material.icons.rounded.Equalizer
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.LibraryMusic
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.ui.graphics.vector.ImageVector
 
 /**
@@ -190,4 +200,16 @@ object VidoxIcons {
     val RadioUnchecked: ImageVector = Icons.Rounded.RadioButtonUnchecked
     val Error: ImageVector = Icons.Rounded.ErrorOutline
     val Pending: ImageVector = Icons.Rounded.Schedule
+
+    // Music Player & DSP
+    val Add: ImageVector = Icons.Rounded.Add
+    val Album: ImageVector = Icons.Rounded.Album
+    val Equalizer: ImageVector = Icons.Rounded.Equalizer
+    val GraphicEq: ImageVector = Icons.Rounded.GraphicEq
+    val LibraryMusic: ImageVector = Icons.Rounded.LibraryMusic
+    val MusicNote: ImageVector = Icons.Rounded.MusicNote
+    val Shuffle: ImageVector = Icons.Rounded.Shuffle
+    val QueueMusic: ImageVector = Icons.AutoMirrored.Rounded.QueueMusic
+    val PlaylistAdd: ImageVector = Icons.AutoMirrored.Rounded.PlaylistAdd
+    val CreateNewFolder: ImageVector = Icons.Rounded.CreateNewFolder
 }

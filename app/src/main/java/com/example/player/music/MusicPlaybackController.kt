@@ -1,0 +1,533 @@
+package com.example.player.music
+
+import android.content.ComponentName
+import android.content.Context
+import android.net.Uri
+import android.os.Bundle
+import androidx.core.content.ContextCompat
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.PlaybackParameters
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import com.example.data.music.MusicLibraryRepository
+import com.example.player.SafiPlaybackService
+import com.google.common.util.concurrent.ListenableFuture
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+data class MusicPlayerUiState(
+    val libraryTracks: List<MusicTrack> = emptyList(),
+    val folderUris: Set<String> = emptySet(),
+    val playlists: List<MusicPlaylist> = emptyList(),
+    val queue: List<MusicTrack> = emptyList(),
+    val currentIndex: Int = -1,
+    val isPlaying: Boolean = false,
+    val isBuffering: Boolean = false,
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val shuffleEnabled: Boolean = false,
+    val repeatMode: MusicRepeatMode = MusicRepeatMode.OFF,
+    val settings: MusicAudioSettings = MusicAudioSettings(),
+    val isScanningLibrary: Boolean = false,
+    val errorMessageEn: String? = null,
+    val errorMessageAr: String? = null
+) {
+    val currentTrack: MusicTrack?
+        get() = queue.getOrNull(currentIndex)
+}
+
+/**
+ * Coordinates background music playback via Media3 [MediaController] connected to
+ * [SafiPlaybackService], manages queue/shuffle/repeat/playlists, syncs real-time DSP
+ * & FFT settings, and throttles progress & FFT capture when UI is hidden or paused.
+ */
+class MusicPlaybackController(
+    private val context: Context,
+    private val repository: MusicLibraryRepository,
+    val audioEngine: MusicAudioEngine
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private val _state = MutableStateFlow(MusicPlayerUiState(settings = audioEngine.settings.value))
+    val state: StateFlow<MusicPlayerUiState> = _state.asStateFlow()
+
+    val spectrum: StateFlow<SpectrumSnapshot> = audioEngine.spectrum
+
+    private var controllerFuture: ListenableFuture<MediaController>? = null
+    private var mediaController: MediaController? = null
+    private var pendingStartAction: ((MediaController) -> Unit)? = null
+    private var progressJob: Job? = null
+    private var isUiVisible = false
+
+    private val playerListener = object : Player.Listener {
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            _state.update { it.copy(isPlaying = isPlaying) }
+            syncCaptureState()
+            if (isPlaying) startProgressPolling() else stopProgressPolling()
+        }
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            val buffering = playbackState == Player.STATE_BUFFERING
+            val controller = mediaController
+            _state.update { s ->
+                val dur = controller?.duration?.takeIf { it > 0L } ?: s.currentTrack?.durationMs ?: s.durationMs
+                s.copy(isBuffering = buffering, durationMs = dur)
+            }
+        }
+
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            val controller = mediaController ?: return
+            val idx = controller.currentMediaItemIndex
+            val dur = controller.duration.takeIf { it > 0L }
+                ?: _state.value.queue.getOrNull(idx)?.durationMs
+                ?: 0L
+            _state.update { s ->
+                if (idx in s.queue.indices) {
+                    s.copy(currentIndex = idx, positionMs = 0L, durationMs = dur, errorMessageAr = null, errorMessageEn = null)
+                } else {
+                    s
+                }
+            }
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            val isCodecOrFormat = error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ||
+                error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES ||
+                error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
+                error.errorCode == PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED ||
+                error.errorCode == PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND
+            val enMsg = if (isCodecOrFormat) {
+                "This audio format or codec isn't supported on your device (${error.errorCodeName})."
+            } else {
+                "Unable to play this audio file (${error.errorCodeName})."
+            }
+            val arMsg = if (isCodecOrFormat) {
+                "هذا التنسيق أو الترميز الصوتي غير مدعوم على جهازك (${error.errorCodeName})."
+            } else {
+                "تعذر تشغيل هذا الملف الصوتي (${error.errorCodeName})."
+            }
+            _state.update { it.copy(isPlaying = false, isBuffering = false, errorMessageEn = enMsg, errorMessageAr = arMsg) }
+            syncCaptureState()
+            stopProgressPolling()
+        }
+    }
+
+    init {
+        scope.launch {
+            val savedSettings = repository.audioSettingsFlow.first()
+            val savedShuffle = repository.shuffleFlow.first()
+            val savedRepeat = repository.repeatModeFlow.first()
+            audioEngine.applySettings(savedSettings)
+            _state.update {
+                it.copy(
+                    settings = savedSettings,
+                    shuffleEnabled = savedShuffle,
+                    repeatMode = savedRepeat
+                )
+            }
+            mediaController?.let { mc ->
+                mc.playbackParameters = PlaybackParameters(savedSettings.speed, savedSettings.pitch)
+                mc.volume = savedSettings.volume
+                mc.shuffleModeEnabled = savedShuffle
+                mc.repeatMode = savedRepeat.toMedia3RepeatMode()
+            }
+        }
+        scope.launch {
+            repository.folderUrisFlow.collect { folders ->
+                _state.update { it.copy(folderUris = folders) }
+            }
+        }
+        scope.launch {
+            repository.playlistsFlow.collect { pls ->
+                _state.update { it.copy(playlists = pls) }
+            }
+        }
+        scope.launch {
+            refreshLibrary()
+        }
+    }
+
+    fun setUiVisible(visible: Boolean) {
+        isUiVisible = visible
+        syncCaptureState()
+        if (visible && _state.value.isPlaying) {
+            startProgressPolling()
+        } else if (!visible) {
+            stopProgressPolling()
+        }
+    }
+
+    private fun syncCaptureState() {
+        val active = isUiVisible && _state.value.isPlaying && _state.value.settings.visualizerEnabled
+        audioEngine.setSpectrumCaptureActive(active)
+    }
+
+    private fun startProgressPolling() {
+        if (progressJob?.isActive == true) return
+        progressJob = scope.launch {
+            while (isActive) {
+                val mc = mediaController
+                if (mc != null && isUiVisible) {
+                    val pos = mc.currentPosition.coerceAtLeast(0L)
+                    val dur = mc.duration.takeIf { it > 0L } ?: _state.value.durationMs
+                    _state.update { it.copy(positionMs = pos, durationMs = dur) }
+                }
+                delay(250L)
+            }
+        }
+    }
+
+    private fun stopProgressPolling() {
+        progressJob?.cancel()
+        progressJob = null
+    }
+
+    private fun ensureController(onReady: (MediaController) -> Unit) {
+        val existing = mediaController
+        if (existing != null) {
+            onReady(existing)
+            return
+        }
+        pendingStartAction = onReady
+        if (controllerFuture != null) return
+
+        val token = SessionToken(context, ComponentName(context, SafiPlaybackService::class.java))
+        val future = MediaController.Builder(context, token).buildAsync()
+        controllerFuture = future
+        future.addListener({
+            runCatching {
+                val mc = future.get()
+                mediaController = mc
+                mc.addListener(playerListener)
+                val s = _state.value
+                mc.playbackParameters = PlaybackParameters(s.settings.speed, s.settings.pitch)
+                mc.volume = s.settings.volume
+                mc.shuffleModeEnabled = s.shuffleEnabled
+                mc.repeatMode = s.repeatMode.toMedia3RepeatMode()
+                val action = pendingStartAction
+                pendingStartAction = null
+                action?.invoke(mc)
+            }.onFailure {
+                controllerFuture = null
+                pendingStartAction = null
+            }
+        }, ContextCompat.getMainExecutor(context))
+    }
+
+    fun playTrack(track: MusicTrack, queueTracks: List<MusicTrack> = listOf(track)) {
+        val normalizedQueue = if (queueTracks.isEmpty()) listOf(track) else queueTracks
+        val startIdx = normalizedQueue.indexOfFirst { it.id == track.id }.coerceAtLeast(0)
+        _state.update {
+            it.copy(
+                queue = normalizedQueue,
+                currentIndex = startIdx,
+                positionMs = 0L,
+                durationMs = track.durationMs,
+                errorMessageEn = null,
+                errorMessageAr = null
+            )
+        }
+        ensureController { mc ->
+            val mediaItems = normalizedQueue.map(::toMediaItem)
+            mc.setMediaItems(mediaItems, startIdx, 0L)
+            mc.playbackParameters = PlaybackParameters(_state.value.settings.speed, _state.value.settings.pitch)
+            mc.volume = _state.value.settings.volume
+            mc.shuffleModeEnabled = _state.value.shuffleEnabled
+            mc.repeatMode = _state.value.repeatMode.toMedia3RepeatMode()
+            mc.prepare()
+            mc.play()
+        }
+    }
+
+    fun playExternalAudio(track: MusicTrack) {
+        val currentQueue = _state.value.queue
+        val existingIdx = currentQueue.indexOfFirst { it.uri == track.uri }
+        if (existingIdx >= 0) {
+            playQueueIndex(existingIdx)
+        } else {
+            val nextQueue = listOf(track) + _state.value.libraryTracks.filterNot { it.uri == track.uri }
+            playTrack(track, nextQueue)
+        }
+    }
+
+    fun playQueueIndex(index: Int) {
+        val q = _state.value.queue
+        if (index !in q.indices) return
+        _state.update {
+            it.copy(
+                currentIndex = index,
+                positionMs = 0L,
+                durationMs = q[index].durationMs,
+                errorMessageEn = null,
+                errorMessageAr = null
+            )
+        }
+        ensureController { mc ->
+            if (mc.mediaItemCount == q.size) {
+                mc.seekTo(index, 0L)
+                mc.play()
+            } else {
+                mc.setMediaItems(q.map(::toMediaItem), index, 0L)
+                mc.prepare()
+                mc.play()
+            }
+        }
+    }
+
+    fun addToQueue(track: MusicTrack) {
+        if (_state.value.queue.isEmpty()) {
+            playTrack(track)
+            return
+        }
+        if (_state.value.queue.any { it.id == track.id }) return
+        _state.update { it.copy(queue = it.queue + track) }
+        mediaController?.addMediaItem(toMediaItem(track))
+    }
+
+    fun removeFromQueue(index: Int) {
+        val s = _state.value
+        if (index !in s.queue.indices) return
+        val newQueue = s.queue.toMutableList().apply { removeAt(index) }
+        val newIdx = when {
+            newQueue.isEmpty() -> -1
+            index < s.currentIndex -> s.currentIndex - 1
+            index == s.currentIndex -> s.currentIndex.coerceAtMost(newQueue.lastIndex)
+            else -> s.currentIndex
+        }
+        _state.update { it.copy(queue = newQueue, currentIndex = newIdx) }
+        mediaController?.removeMediaItem(index)
+        if (newQueue.isEmpty()) {
+            mediaController?.stop()
+            syncCaptureState()
+        }
+    }
+
+    fun moveQueueItem(fromIndex: Int, toIndex: Int) {
+        val q = _state.value.queue
+        if (fromIndex !in q.indices || toIndex !in q.indices || fromIndex == toIndex) return
+        val mutable = q.toMutableList()
+        val item = mutable.removeAt(fromIndex)
+        mutable.add(toIndex, item)
+        val cur = _state.value.currentIndex
+        val newCur = when {
+            cur == fromIndex -> toIndex
+            fromIndex < cur && toIndex >= cur -> cur - 1
+            fromIndex > cur && toIndex <= cur -> cur + 1
+            else -> cur
+        }
+        _state.update { it.copy(queue = mutable, currentIndex = newCur) }
+        mediaController?.moveMediaItem(fromIndex, toIndex)
+    }
+
+    fun togglePlayPause() {
+        ensureController { mc ->
+            if (mc.isPlaying) {
+                mc.pause()
+            } else {
+                if (mc.mediaItemCount == 0 && _state.value.currentTrack != null) {
+                    val idx = _state.value.currentIndex.coerceAtLeast(0)
+                    mc.setMediaItems(_state.value.queue.map(::toMediaItem), idx, _state.value.positionMs)
+                    mc.prepare()
+                }
+                mc.play()
+            }
+        }
+    }
+
+    fun skipNext() {
+        val s = _state.value
+        if (s.queue.isEmpty()) return
+        val mc = mediaController
+        if (mc != null && mc.hasNextMediaItem()) {
+            mc.seekToNextMediaItem()
+            mc.play()
+        } else {
+            val nextIdx = (s.currentIndex + 1) % s.queue.size
+            playQueueIndex(nextIdx)
+        }
+    }
+
+    fun skipPrevious() {
+        val s = _state.value
+        if (s.queue.isEmpty()) return
+        val mc = mediaController
+        if (mc != null && mc.currentPosition > 3000L) {
+            mc.seekTo(0L)
+        } else if (mc != null && mc.hasPreviousMediaItem()) {
+            mc.seekToPreviousMediaItem()
+            mc.play()
+        } else {
+            val prevIdx = if (s.currentIndex <= 0) s.queue.lastIndex else s.currentIndex - 1
+            playQueueIndex(prevIdx)
+        }
+    }
+
+    fun seekTo(positionMs: Long) {
+        val clamped = positionMs.coerceIn(0L, _state.value.durationMs.coerceAtLeast(positionMs))
+        _state.update { it.copy(positionMs = clamped) }
+        mediaController?.seekTo(clamped)
+    }
+
+    fun toggleShuffle() {
+        val next = !_state.value.shuffleEnabled
+        _state.update { it.copy(shuffleEnabled = next) }
+        mediaController?.shuffleModeEnabled = next
+        scope.launch { repository.saveShuffle(next) }
+    }
+
+    fun cycleRepeatMode() {
+        val next = _state.value.repeatMode.next()
+        _state.update { it.copy(repeatMode = next) }
+        mediaController?.repeatMode = next.toMedia3RepeatMode()
+        scope.launch { repository.saveRepeatMode(next) }
+    }
+
+    fun updateSettings(newSettings: MusicAudioSettings) {
+        val norm = newSettings.normalized()
+        audioEngine.applySettings(norm)
+        _state.update { it.copy(settings = norm) }
+        mediaController?.let { mc ->
+            mc.playbackParameters = PlaybackParameters(norm.speed, norm.pitch)
+            mc.volume = norm.volume
+        }
+        syncCaptureState()
+        scope.launch { repository.saveAudioSettings(norm) }
+    }
+
+    fun applyPreset(preset: EqualizerPreset) {
+        updateSettings(_state.value.settings.withPreset(preset))
+    }
+
+    fun updateBandGain(bandIndex: Int, gainDb: Float) {
+        val current = _state.value.settings
+        val updatedBands = current.bandGainsDb.toMutableList().apply {
+            if (bandIndex in indices) this[bandIndex] = gainDb.coerceIn(EQ_MIN_GAIN_DB, EQ_MAX_GAIN_DB)
+        }
+        updateSettings(current.copy(bandGainsDb = updatedBands, preset = EqualizerPreset.CUSTOM))
+    }
+
+    fun resetAudioControls() {
+        val current = _state.value.settings
+        updateSettings(
+            current.copy(
+                eqEnabled = true,
+                preset = EqualizerPreset.FLAT,
+                bandGainsDb = List(EQ_BAND_FREQUENCIES_HZ.size) { 0f },
+                bassBoost = 0f,
+                treble = 0f,
+                balance = 0f,
+                volume = 1f,
+                speed = 1f,
+                pitch = 1f,
+                limiterEnabled = true
+            )
+        )
+    }
+
+    fun stopAndClear() {
+        mediaController?.stop()
+        mediaController?.clearMediaItems()
+        stopProgressPolling()
+        _state.update { it.copy(queue = emptyList(), currentIndex = -1, isPlaying = false, positionMs = 0L, durationMs = 0L) }
+        syncCaptureState()
+    }
+
+    fun clearError() {
+        _state.update { it.copy(errorMessageEn = null, errorMessageAr = null) }
+    }
+
+    fun refreshLibrary() {
+        scope.launch {
+            _state.update { it.copy(isScanningLibrary = true) }
+            val tracks = repository.loadAllTracks()
+            _state.update { it.copy(libraryTracks = tracks, isScanningLibrary = false) }
+        }
+    }
+
+    fun addMusicFolder(treeUri: Uri) {
+        scope.launch {
+            repository.addFolderUri(treeUri)
+            refreshLibrary()
+        }
+    }
+
+    fun removeMusicFolder(treeUriString: String) {
+        scope.launch {
+            repository.removeFolderUri(treeUriString)
+            refreshLibrary()
+        }
+    }
+
+    fun addMusicFiles(uris: List<Uri>) {
+        scope.launch {
+            repository.addTrackUris(uris)
+            refreshLibrary()
+        }
+    }
+
+    fun createPlaylist(name: String, initialTrackIds: List<String> = emptyList()) {
+        scope.launch { repository.createPlaylist(name, initialTrackIds) }
+    }
+
+    fun renamePlaylist(playlistId: String, newName: String) {
+        scope.launch { repository.renamePlaylist(playlistId, newName) }
+    }
+
+    fun deletePlaylist(playlistId: String) {
+        scope.launch { repository.deletePlaylist(playlistId) }
+    }
+
+    fun addTrackToPlaylist(playlistId: String, trackId: String) {
+        scope.launch { repository.addTrackToPlaylist(playlistId, trackId) }
+    }
+
+    fun removeTrackFromPlaylist(playlistId: String, trackId: String) {
+        scope.launch { repository.removeTrackFromPlaylist(playlistId, trackId) }
+    }
+
+    fun releaseController() {
+        stopProgressPolling()
+        audioEngine.setSpectrumCaptureActive(false)
+        mediaController?.removeListener(playerListener)
+        controllerFuture?.let { MediaController.releaseFuture(it) }
+        controllerFuture = null
+        mediaController = null
+    }
+
+    private fun toMediaItem(track: MusicTrack): MediaItem {
+        val extras = Bundle().apply {
+            putString("vidox_track_id", track.id)
+        }
+        val meta = MediaMetadata.Builder()
+            .setTitle(track.title)
+            .setArtist(track.artist.takeIf { it.isNotBlank() })
+            .setAlbumTitle(track.album.takeIf { it.isNotBlank() })
+            .setExtras(extras)
+            .build()
+        return MediaItem.Builder()
+            .setMediaId(track.id)
+            .setUri(Uri.parse(track.uri))
+            .setMimeType(track.mimeType)
+            .setMediaMetadata(meta)
+            .build()
+    }
+
+    private fun MusicRepeatMode.toMedia3RepeatMode(): Int = when (this) {
+        MusicRepeatMode.OFF -> Player.REPEAT_MODE_OFF
+        MusicRepeatMode.ALL -> Player.REPEAT_MODE_ALL
+        MusicRepeatMode.ONE -> Player.REPEAT_MODE_ONE
+    }
+}

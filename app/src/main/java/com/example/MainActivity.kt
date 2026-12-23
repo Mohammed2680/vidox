@@ -93,6 +93,10 @@ import com.example.ui.ExtractionUiState
 import com.example.ui.LibraryCategory
 import com.example.ui.MainUiState
 import com.example.ui.MainViewModel
+import com.example.player.ExternalVideoIntentResolver
+import com.example.player.ExternalVideoResolveResult
+import com.example.player.music.ExternalAudioIntentResolver
+import com.example.player.music.MusicPlaybackController
 import com.example.ui.PreviewMediaTarget
 import com.example.ui.WhatsAppStatusViewModel
 import com.example.ui.components.ContentBlockedDialog
@@ -102,6 +106,9 @@ import com.example.ui.components.StorageManagerDialog
 import com.example.ui.components.VaultPinDialog
 import com.example.ui.components.VideoPreviewDialog
 import com.example.ui.i18n.LocalAppStrings
+import com.example.ui.music.MusicMiniPlayerBar
+import com.example.ui.music.MusicPlayerScreen
+import com.example.ui.music.MusicScreenTab
 import com.example.ui.screens.DownloadsScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.LibraryScreen
@@ -115,6 +122,7 @@ import com.example.ui.theme.VidoxIcons
 import com.example.ui.theme.VidoxTokens
 
 private const val ROUTE_WHATSAPP_STATUSES = "whatsapp_statuses"
+private const val ROUTE_MUSIC_PLAYER = "music_player"
 
 private enum class SafiRoute(
     val route: String,
@@ -171,13 +179,17 @@ class MainActivity : FragmentActivity() {
 
     private var isVideoPreviewPipEligible by mutableStateOf(false)
     private var isInPipModeState by mutableStateOf(false)
+    private var pendingOpenMusicPlayer by mutableStateOf(false)
+    private var pendingMusicInitialTab by mutableStateOf(MusicScreenTab.NOW_PLAYING)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         updateManager.registerListener()
         (application as SafiApplication).adMobManager.initialize()
-        handleIncomingIntent(intent)
+        if (savedInstanceState == null) {
+            handleIncomingIntent(intent)
+        }
 
         setContent {
             val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -211,14 +223,20 @@ class MainActivity : FragmentActivity() {
                 themeMode = uiState.preferences.themeMode,
                 language = uiState.preferences.language
             ) {
+                val app = application as SafiApplication
                 SafiMainApp(
                     activity = this@MainActivity,
                     viewModel = viewModel,
                     whatsAppViewModel = whatsAppViewModel,
+                    musicController = app.musicPlaybackController,
+                    musicRepository = app.musicLibraryRepository,
                     updateManager = updateManager,
                     reviewManager = reviewManager,
                     uiState = uiState,
                     isInPipMode = isInPipModeState,
+                    openMusicRequest = pendingOpenMusicPlayer,
+                    musicInitialTab = pendingMusicInitialTab,
+                    onMusicRequestConsumed = { pendingOpenMusicPlayer = false },
                     onPipEligibilityChanged = { isVideoPreviewPipEligible = it }
                 )
             }
@@ -246,7 +264,9 @@ class MainActivity : FragmentActivity() {
         cancelPendingClipboardRetry()
         updateManager.unregisterListener()
         if (isFinishing) {
-            (application as SafiApplication).adMobManager.clearAll()
+            val app = application as SafiApplication
+            app.adMobManager.clearAll()
+            app.musicPlaybackController.releaseController()
         }
         super.onDestroy()
     }
@@ -310,11 +330,38 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
-        if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
+        if (intent == null) return
+        if (intent.action == Intent.ACTION_SEND && intent.type == "text/plain") {
             val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
             if (!sharedText.isNullOrBlank()) {
                 viewModel.onShareIntentUrl(sharedText)
             }
+            return
+        }
+        val resolvedAudio = ExternalAudioIntentResolver.resolve(this, intent)
+        if (resolvedAudio != null) {
+            val app = application as SafiApplication
+            app.musicPlaybackController.playExternalAudio(resolvedAudio.toMusicTrack())
+            pendingMusicInitialTab = MusicScreenTab.NOW_PLAYING
+            pendingOpenMusicPlayer = true
+            return
+        }
+        when (val resolved = ExternalVideoIntentResolver.resolve(this, intent)) {
+            is ExternalVideoResolveResult.Success -> {
+                val req = resolved.request
+                viewModel.openExternalVideo(
+                    uriString = req.uri.toString(),
+                    title = req.title,
+                    mimeType = req.mimeType,
+                    hasPersistablePermission = req.hasPersistablePermission
+                )
+            }
+            is ExternalVideoResolveResult.Error -> {
+                val isArabic = viewModel.uiState.value.preferences.language.isArabic
+                val msg = ExternalVideoIntentResolver.localizedErrorMessage(resolved.reason, isArabic)
+                viewModel.showSnackbarMessage(msg)
+            }
+            ExternalVideoResolveResult.Ignored -> Unit
         }
     }
 
@@ -329,10 +376,15 @@ private fun SafiMainApp(
     activity: FragmentActivity,
     viewModel: MainViewModel,
     whatsAppViewModel: WhatsAppStatusViewModel,
+    musicController: MusicPlaybackController,
+    musicRepository: com.example.data.music.MusicLibraryRepository,
     updateManager: PlayAppUpdateManager,
     reviewManager: PlayInAppReviewManager,
     uiState: MainUiState,
     isInPipMode: Boolean,
+    openMusicRequest: Boolean,
+    musicInitialTab: MusicScreenTab,
+    onMusicRequestConsumed: () -> Unit,
     onPipEligibilityChanged: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
@@ -343,7 +395,34 @@ private fun SafiMainApp(
     val currentRoute = backStackEntry?.destination?.route ?: SafiRoute.HOME.route
     val snackbarHostState = remember { SnackbarHostState() }
     val whatsAppState by whatsAppViewModel.state.collectAsStateWithLifecycle()
+    val musicState by musicController.state.collectAsStateWithLifecycle()
+    val musicSpectrum by musicController.spectrum.collectAsStateWithLifecycle()
     val updateState by updateManager.state.collectAsStateWithLifecycle()
+
+    LaunchedEffect(openMusicRequest) {
+        if (openMusicRequest) {
+            navController.navigate(ROUTE_MUSIC_PLAYER) {
+                launchSingleTop = true
+            }
+            onMusicRequestConsumed()
+        }
+    }
+
+    val musicFolderPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri ->
+        if (treeUri != null) {
+            musicController.addMusicFolder(treeUri)
+        }
+    }
+
+    val musicFilesPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            musicController.addMusicFiles(uris)
+        }
+    }
 
     var showStorageDialog by remember { mutableStateOf(false) }
     var showPinDialog by remember { mutableStateOf(false) }
@@ -565,6 +644,20 @@ private fun SafiMainApp(
             bottomBar = {
                 if (!useRail && !isInPipMode) {
                     Column {
+                        if (musicState.currentTrack != null && currentRoute != ROUTE_MUSIC_PLAYER) {
+                            MusicMiniPlayerBar(
+                                state = musicState,
+                                repository = musicRepository,
+                                onOpenPlayer = {
+                                    navController.navigate(ROUTE_MUSIC_PLAYER) {
+                                        launchSingleTop = true
+                                    }
+                                },
+                                onTogglePlayPause = musicController::togglePlayPause,
+                                onSkipNext = musicController::skipNext,
+                                onClose = musicController::stopAndClear
+                            )
+                        }
                         HorizontalDivider(
                             thickness = VidoxTokens.HairlineBorder,
                             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.8f)
@@ -728,7 +821,54 @@ private fun SafiMainApp(
                                     launchSingleTop = true
                                 }
                             },
+                            onOpenMusicPlayer = {
+                                musicController.refreshLibrary()
+                                navController.navigate(ROUTE_MUSIC_PLAYER) {
+                                    launchSingleTop = true
+                                }
+                            },
                             onPlayRecordWithPlaylist = viewModel::openPreviewWithPlaylist
+                        )
+                    }
+
+                    composable(ROUTE_MUSIC_PLAYER) {
+                        MusicPlayerScreen(
+                            state = musicState,
+                            spectrum = musicSpectrum,
+                            repository = musicRepository,
+                            initialTab = if (musicState.currentTrack != null) musicInitialTab else MusicScreenTab.LIBRARY,
+                            onBack = { navController.popBackStack() },
+                            onVisibilityChanged = musicController::setUiVisible,
+                            onAddFolderClick = {
+                                runCatching { musicFolderPicker.launch(null) }
+                            },
+                            onPickFilesClick = {
+                                runCatching {
+                                    musicFilesPicker.launch(ExternalAudioIntentResolver.DOCUMENT_PICKER_MIME_TYPES)
+                                }
+                            },
+                            onRemoveFolder = musicController::removeMusicFolder,
+                            onRefreshLibrary = musicController::refreshLibrary,
+                            onPlayTrack = musicController::playTrack,
+                            onPlayQueueIndex = musicController::playQueueIndex,
+                            onAddToQueue = musicController::addToQueue,
+                            onRemoveQueueIndex = musicController::removeFromQueue,
+                            onMoveQueueItem = musicController::moveQueueItem,
+                            onTogglePlayPause = musicController::togglePlayPause,
+                            onSkipNext = musicController::skipNext,
+                            onSkipPrevious = musicController::skipPrevious,
+                            onSeekTo = musicController::seekTo,
+                            onToggleShuffle = musicController::toggleShuffle,
+                            onCycleRepeat = musicController::cycleRepeatMode,
+                            onSettingsChange = musicController::updateSettings,
+                            onPresetSelected = musicController::applyPreset,
+                            onBandGainChange = musicController::updateBandGain,
+                            onResetAudioControls = musicController::resetAudioControls,
+                            onCreatePlaylist = musicController::createPlaylist,
+                            onRenamePlaylist = musicController::renamePlaylist,
+                            onDeletePlaylist = musicController::deletePlaylist,
+                            onAddTrackToPlaylist = musicController::addTrackToPlaylist,
+                            onDismissError = musicController::clearError
                         )
                     }
 

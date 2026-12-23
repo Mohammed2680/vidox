@@ -183,31 +183,42 @@ fun VideoPreviewDialog(
     val activity = context as? Activity
     val strings = LocalAppStrings.current
 
+    val isExternalMedia = target is PreviewMediaTarget.ExternalMedia
     val title = when (target) {
         is PreviewMediaTarget.LocalRecord -> target.record.title
         is PreviewMediaTarget.ExtractedStream -> target.title
+        is PreviewMediaTarget.ExternalMedia -> target.title
     }
     val platform = when (target) {
         is PreviewMediaTarget.LocalRecord -> target.record.platform
         is PreviewMediaTarget.ExtractedStream -> target.platform
+        is PreviewMediaTarget.ExternalMedia -> com.example.domain.model.SocialPlatform.DIRECT
     }
     val mediaType = when (target) {
         is PreviewMediaTarget.LocalRecord -> target.record.resolvedMediaType
         is PreviewMediaTarget.ExtractedStream -> target.mediaType
+        is PreviewMediaTarget.ExternalMedia -> target.mediaType
+    }
+    val mediaMimeType = when (target) {
+        is PreviewMediaTarget.LocalRecord -> resolvedMimeTypeFor(target.record)
+        is PreviewMediaTarget.ExtractedStream -> null
+        is PreviewMediaTarget.ExternalMedia -> target.mimeType
     }
     val initialPositionMs = when (target) {
         is PreviewMediaTarget.LocalRecord -> target.record.lastPlaybackPositionMs.coerceAtLeast(0L)
         is PreviewMediaTarget.ExtractedStream -> 0L
+        is PreviewMediaTarget.ExternalMedia -> 0L
     }
     val recordId = (target as? PreviewMediaTarget.LocalRecord)?.record?.id
     val mediaUri = remember(target) {
         when (target) {
             is PreviewMediaTarget.LocalRecord -> target.record.fileUri?.let(Uri::parse)
             is PreviewMediaTarget.ExtractedStream -> Uri.parse(target.streamUrl)
+            is PreviewMediaTarget.ExternalMedia -> Uri.parse(target.uriString)
         }
     }
 
-    var isFullscreen by remember { mutableStateOf(false) }
+    var isFullscreen by remember(target) { mutableStateOf(isExternalMedia) }
     var isLandscape by remember { mutableStateOf(false) }
     var isExpandedOptionsMenuOpen by remember { mutableStateOf(false) }
 
@@ -375,7 +386,35 @@ fun VideoPreviewDialog(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 modifier = Modifier.weight(1f)
                             ) {
-                                PlatformBadge(platform = platform)
+                                if (isExternalMedia) {
+                                    Surface(
+                                        shape = RoundedCornerShape(VidoxTokens.RadiusPill),
+                                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+                                        modifier = Modifier.testTag("external_video_source_badge")
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = VidoxIcons.Video,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                            Text(
+                                                text = if (strings.isArabic) "فيديو من الجهاز" else "Device Video",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    PlatformBadge(platform = platform)
+                                }
                                 if (isFullscreen) {
                                     Text(
                                         text = title,
@@ -496,10 +535,16 @@ fun VideoPreviewDialog(
                                 )
                             }
                         } else {
-                            val canShareOrExternal = target is PreviewMediaTarget.LocalRecord && !target.record.isPrivate
+                            val canShareOrExternal = when (target) {
+                                is PreviewMediaTarget.LocalRecord -> !target.record.isPrivate
+                                is PreviewMediaTarget.ExternalMedia -> true
+                                is PreviewMediaTarget.ExtractedStream -> false
+                            }
                             val canUsePip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && activity != null
                             Media3InteractivePlayer(
                                 mediaUri = mediaUri,
+                                mimeType = mediaMimeType,
+                                isExternalMedia = isExternalMedia,
                                 title = title,
                                 isAudioOnly = mediaType == MediaType.AUDIO,
                                 initialPositionMs = initialPositionMs,
@@ -538,15 +583,23 @@ fun VideoPreviewDialog(
                                         ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
                                     }
                                 },
-                                onShare = if (canShareOrExternal) {
-                                    { shareDownloadedMedia(context, target.record) }
-                                } else {
-                                    null
+                                onShare = when {
+                                    target is PreviewMediaTarget.LocalRecord && !target.record.isPrivate -> {
+                                        { shareDownloadedMedia(context, target.record) }
+                                    }
+                                    target is PreviewMediaTarget.ExternalMedia -> {
+                                        { shareExternalMediaUri(context, mediaUri, title, target.mimeType) }
+                                    }
+                                    else -> null
                                 },
-                                onOpenExternal = if (canShareOrExternal) {
-                                    { openInExternalPlayer(context, target.record) }
-                                } else {
-                                    null
+                                onOpenExternal = when {
+                                    target is PreviewMediaTarget.LocalRecord && !target.record.isPrivate -> {
+                                        { openInExternalPlayer(context, target.record) }
+                                    }
+                                    target is PreviewMediaTarget.ExternalMedia -> {
+                                        { openExternalMediaUri(context, mediaUri, title, target.mimeType) }
+                                    }
+                                    else -> null
                                 },
                                 onClosePlayer = onDismiss,
                                 isOptionsMenuOpen = isExpandedOptionsMenuOpen,
@@ -561,6 +614,7 @@ fun VideoPreviewDialog(
                                         context = context,
                                         mediaUri = mediaUri,
                                         title = title,
+                                        mimeType = mediaMimeType,
                                         positionMs = posMs,
                                         speed = speed,
                                         toastMessage = if (strings.isArabic) "جاري التشغيل في الخلفية" else "Playing in background"
@@ -659,6 +713,65 @@ fun VideoPreviewDialog(
                                     )
                                 }
                             }
+                        } else if (target is PreviewMediaTarget.ExternalMedia && mediaUri != null) {
+                            val externalLabel = if (strings.isArabic) "مشغل خارجي" else "External Player"
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { openExternalMediaUri(context, mediaUri, title, target.mimeType) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.6f)),
+                                    contentPadding = PaddingValues(horizontal = 10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .semantics { contentDescription = externalLabel }
+                                        .testTag("preview_open_external_button")
+                                ) {
+                                    Icon(
+                                        imageVector = VidoxIcons.OpenExternal,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(VidoxTokens.IconSm)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = externalLabel,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+
+                                Button(
+                                    onClick = { shareExternalMediaUri(context, mediaUri, title, target.mimeType) },
+                                    shape = RoundedCornerShape(VidoxTokens.RadiusControl),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.primary,
+                                        contentColor = MaterialTheme.colorScheme.onPrimary
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .semantics { contentDescription = strings.share }
+                                        .testTag("preview_share_button")
+                                ) {
+                                    Icon(
+                                        imageVector = VidoxIcons.Share,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(VidoxTokens.IconSm)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = strings.share,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                         } else {
                             Button(
                                 onClick = onDismiss,
@@ -688,6 +801,8 @@ fun VideoPreviewDialog(
 @Composable
 private fun Media3InteractivePlayer(
     mediaUri: Uri,
+    mimeType: String?,
+    isExternalMedia: Boolean,
     title: String,
     isAudioOnly: Boolean,
     initialPositionMs: Long,
@@ -719,13 +834,13 @@ private fun Media3InteractivePlayer(
     val context = LocalContext.current
     val strings = LocalAppStrings.current
 
-    var isPlaying by remember { mutableStateOf(true) }
-    var isBuffering by remember { mutableStateOf(true) }
-    var isEnded by remember { mutableStateOf(false) }
-    var hasError by remember { mutableStateOf(false) }
-    var errorHttpCode by remember { mutableStateOf<Int?>(null) }
-    var durationMs by remember { mutableLongStateOf(0L) }
-    var positionMs by remember { mutableLongStateOf(0L) }
+    var isPlaying by remember(mediaUri) { mutableStateOf(true) }
+    var isBuffering by remember(mediaUri) { mutableStateOf(true) }
+    var isEnded by remember(mediaUri) { mutableStateOf(false) }
+    var hasError by remember(mediaUri) { mutableStateOf(false) }
+    var playbackError by remember(mediaUri) { mutableStateOf<PlaybackException?>(null) }
+    var durationMs by remember(mediaUri) { mutableLongStateOf(0L) }
+    var positionMs by remember(mediaUri) { mutableLongStateOf(0L) }
     var hasValidatedInitialSeek by remember(mediaUri) { mutableStateOf(initialPositionMs <= 0L) }
     var isUserSeeking by remember { mutableStateOf(false) }
     var seekPreviewMs by remember { mutableLongStateOf(0L) }
@@ -738,13 +853,14 @@ private fun Media3InteractivePlayer(
     var videoAspectRatio by remember(mediaUri) { mutableFloatStateOf(16f / 9f) }
     var fullscreenControlsVisible by remember(isFullscreen) { mutableStateOf(true) }
 
-    val exoPlayer = remember(mediaUri) {
+    val exoPlayer = remember(mediaUri, mimeType) {
         try {
             StreamPlaybackHelper.buildExoPlayerForUri(context, mediaUri).apply {
-                val item = MediaItem.Builder()
-                    .setUri(mediaUri)
-                    .setMediaMetadata(MediaMetadata.Builder().setTitle(title).build())
-                    .build()
+                val item = StreamPlaybackHelper.buildMediaItem(
+                    uri = mediaUri,
+                    title = title,
+                    mimeType = mimeType
+                )
                 setMediaItem(item)
                 setPlaybackSpeed(1.0f)
                 prepare()
@@ -810,9 +926,10 @@ private fun Media3InteractivePlayer(
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
-                    errorHttpCode = StreamPlaybackHelper.extractHttpResponseCode(error)
+                    playbackError = error
                     hasError = true
                     isBuffering = false
+                    fullscreenControlsVisible = true
                 }
             }
             exoPlayer.addListener(listener)
@@ -980,8 +1097,10 @@ private fun Media3InteractivePlayer(
                 if (hasError) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier.padding(12.dp)
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .padding(horizontal = 24.dp, vertical = 12.dp)
+                            .testTag("player_error_message")
                     ) {
                         Icon(
                             imageVector = VidoxIcons.Error,
@@ -990,18 +1109,11 @@ private fun Media3InteractivePlayer(
                             modifier = Modifier.size(30.dp)
                         )
                         Text(
-                            text = when {
-                                errorHttpCode == 403 && strings.isArabic ->
-                                    "رفض خادم الفيديو تشغيل المعاينة مباشرة (403)"
-                                errorHttpCode == 403 ->
-                                    "Media preview rejected by server (403)"
-                                errorHttpCode != null && strings.isArabic ->
-                                    "تعذر تشغيل المعاينة المباشرة ($errorHttpCode)"
-                                errorHttpCode != null ->
-                                    "Unable to play media preview ($errorHttpCode)"
-                                strings.isArabic -> "تعذر تشغيل المعاينة المباشرة"
-                                else -> "Unable to play media preview"
-                            },
+                            text = StreamPlaybackHelper.classifyPlaybackError(
+                                error = playbackError,
+                                isArabic = strings.isArabic,
+                                isExternalMedia = isExternalMedia
+                            ),
                             style = MaterialTheme.typography.bodySmall,
                             color = if (isAudioOnly) MaterialTheme.colorScheme.onSurface else Color.White,
                             textAlign = androidx.compose.ui.text.style.TextAlign.Center
@@ -1594,6 +1706,7 @@ private fun handOffToBackgroundService(
     context: Context,
     mediaUri: Uri,
     title: String,
+    mimeType: String? = null,
     positionMs: Long,
     speed: Float,
     toastMessage: String
@@ -1605,10 +1718,11 @@ private fun handOffToBackgroundService(
             {
                 try {
                     val controller = future.get()
-                    val item = MediaItem.Builder()
-                        .setUri(mediaUri)
-                        .setMediaMetadata(MediaMetadata.Builder().setTitle(title).build())
-                        .build()
+                    val item = StreamPlaybackHelper.buildMediaItem(
+                        uri = mediaUri,
+                        title = title,
+                        mimeType = mimeType
+                    )
                     controller.setMediaItem(item, positionMs)
                     controller.setPlaybackSpeed(speed)
                     controller.prepare()

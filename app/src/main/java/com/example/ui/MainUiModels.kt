@@ -68,6 +68,13 @@ sealed class PreviewMediaTarget {
         val mediaType: MediaType = MediaType.VIDEO,
         val thumbnailUrl: String? = null
     ) : PreviewMediaTarget()
+    data class ExternalMedia(
+        val uriString: String,
+        val title: String,
+        val mimeType: String? = null,
+        val mediaType: MediaType = MediaType.VIDEO,
+        val hasPersistablePermission: Boolean = false
+    ) : PreviewMediaTarget()
 }
 
 enum class DownloadTabFilter {

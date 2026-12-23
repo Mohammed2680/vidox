@@ -227,3 +227,33 @@ fun openInExternalPlayer(context: Context, record: DownloadRecordEntity) {
         Toast.makeText(context, "لا يوجد مشغل خارجي متاح لهذا الملف", Toast.LENGTH_SHORT).show()
     }
 }
+
+fun shareExternalMediaUri(context: Context, uri: android.net.Uri, title: String, mimeType: String?) {
+    val mime = mimeType?.takeIf { it.isNotBlank() } ?: "video/*"
+    val intent = Intent(Intent.ACTION_SEND).apply {
+        type = mime
+        putExtra(Intent.EXTRA_STREAM, uri)
+        putExtra(Intent.EXTRA_TITLE, title)
+        clipData = safeClipData(context, title, uri, mime)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    try {
+        context.startActivity(Intent.createChooser(intent, title))
+    } catch (_: Exception) {
+        Toast.makeText(context, "تعذر فتح قائمة المشاركة", Toast.LENGTH_SHORT).show()
+    }
+}
+
+fun openExternalMediaUri(context: Context, uri: android.net.Uri, title: String, mimeType: String?) {
+    val mime = mimeType?.takeIf { it.isNotBlank() } ?: "video/*"
+    val intent = Intent(Intent.ACTION_VIEW).apply {
+        setDataAndType(uri, mime)
+        clipData = safeClipData(context, title, uri, mime)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    try {
+        context.startActivity(Intent.createChooser(intent, title))
+    } catch (_: Exception) {
+        Toast.makeText(context, "لا يوجد مشغل خارجي متاح لهذا الملف", Toast.LENGTH_SHORT).show()
+    }
+}

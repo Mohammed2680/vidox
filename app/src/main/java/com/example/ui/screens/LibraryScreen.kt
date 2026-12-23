@@ -111,6 +111,7 @@ fun LibraryScreen(
     modifier: Modifier = Modifier,
     onGoHome: () -> Unit = {},
     onOpenWhatsAppStatuses: (() -> Unit)? = null,
+    onOpenMusicPlayer: (() -> Unit)? = null,
     onPlayRecordWithPlaylist: ((DownloadRecordEntity, List<DownloadRecordEntity>) -> Unit)? = null
 ) {
     val context = LocalContext.current
@@ -315,6 +316,63 @@ fun LibraryScreen(
                                     )
                                 }
                             }
+                        }
+                    }
+                }
+            }
+
+            if (onOpenMusicPlayer != null) {
+                item {
+                    Surface(
+                        onClick = onOpenMusicPlayer,
+                        shape = RoundedCornerShape(VidoxTokens.RadiusCard),
+                        color = MaterialTheme.colorScheme.surfaceContainerLowest,
+                        border = BorderStroke(
+                            VidoxTokens.HairlineBorder,
+                            MaterialTheme.colorScheme.tertiary.copy(alpha = 0.38f)
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("open_music_player_card")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            VidoxIconBadge(
+                                icon = VidoxIcons.LibraryMusic,
+                                containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                tint = MaterialTheme.colorScheme.tertiary,
+                                size = 40.dp,
+                                iconSize = 22.dp
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (strings.isArabic) "مشغل الموسيقى المتقدم" else "Advanced Music Player",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = if (strings.isArabic) {
+                                        "معادل 10 نطاقات • مُحلّل طيف FFT • قوائم تشغيل محلية"
+                                    } else {
+                                        "10-band EQ • Real-time FFT visualizer • Local playlists"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Icon(
+                                imageVector = VidoxIcons.ChevronEnd,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(VidoxTokens.IconMd)
+                            )
                         }
                     }
                 }

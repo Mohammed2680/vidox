@@ -1073,6 +1073,30 @@ class MainViewModel(
         }
     }
 
+    fun openExternalVideo(
+        uriString: String,
+        title: String,
+        mimeType: String? = null,
+        hasPersistablePermission: Boolean = false
+    ) {
+        val target = PreviewMediaTarget.ExternalMedia(
+            uriString = uriString,
+            title = title,
+            mimeType = mimeType,
+            mediaType = MediaType.VIDEO,
+            hasPersistablePermission = hasPersistablePermission
+        )
+        controls.update {
+            it.copy(
+                previewTarget = target,
+                previewPlaylist = listOf(target),
+                previewIndex = 0,
+                isExtractionPopupVisible = false,
+                isUnsupportedPlatformNoticeVisible = false
+            )
+        }
+    }
+
     fun playPreviousMedia() {
         controls.update { ctrl ->
             if (ctrl.previewIndex <= 0 || ctrl.previewPlaylist.isEmpty()) return@update ctrl
